@@ -205,6 +205,7 @@ fn is_emoji_base_cp(cp: u32) -> bool {
     )
 }
 
+#[cfg_attr(not(windows), allow(clippy::needless_bool))]
 pub fn is_windows_app_exec_alias(path: &Path) -> bool {
     let s = path.to_string_lossy().to_ascii_lowercase();
     if s.contains("microsoft\\windowsapps") || s.contains("microsoft/windowsapps") {
