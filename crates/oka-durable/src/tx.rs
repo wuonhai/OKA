@@ -207,6 +207,25 @@ impl<'a> SqliteDurableTx<'a> {
             ended_at,
         })
     }
+
+    pub(crate) fn clear_doc_deltas(
+        &mut self,
+        scope: DurableDocScope,
+        scope_id: u64,
+        doc_kind: &str,
+    ) -> Result<usize, DurableError> {
+        let mut stmt = self
+            .tx
+            .prepare_cached(
+                "DELETE FROM durable_doc_deltas
+                 WHERE scope_kind = ?1 AND scope_id = ?2 AND doc_kind = ?3",
+            )
+            .map_err(oka_store::StoreError::from)?;
+        let n = stmt
+            .execute(params![scope as u8, scope_id as i64, doc_kind])
+            .map_err(oka_store::StoreError::from)?;
+        Ok(n)
+    }
 }
 
 impl DurableTx for SqliteDurableTx<'_> {
@@ -782,15 +801,49 @@ impl DurableTx for SqliteDurableTx<'_> {
                  WHERE scope_kind = ?1 AND scope_id = ?2 AND doc_kind = ?3",
             )
             .map_err(oka_store::StoreError::from)?;
-        Ok(stmt
+        let Some((ver, base_seq, mut blob)) = stmt
             .query_row(params![scope as u8, scope_id as i64, doc_kind], |r| {
                 let ver: u32 = r.get(0)?;
                 let seq: i64 = r.get(1)?;
                 let blob: Vec<u8> = r.get(2)?;
-                Ok((ver, Seq(seq as u64), Bytes::from(blob)))
+                Ok((ver, Seq(seq as u64), blob))
             })
             .optional()
-            .map_err(oka_store::StoreError::from)?)
+            .map_err(oka_store::StoreError::from)?
+        else {
+            return Ok(None);
+        };
+
+        let mut delta_stmt = self
+            .tx
+            .prepare_cached(
+                "SELECT seq, payload_blob FROM durable_doc_deltas
+                 WHERE scope_kind = ?1 AND scope_id = ?2 AND doc_kind = ?3
+                   AND seq > ?4 AND version = ?5 AND is_snapshot = 0
+                 ORDER BY seq ASC",
+            )
+            .map_err(oka_store::StoreError::from)?;
+        let mut rows = delta_stmt
+            .query(params![
+                scope as u8,
+                scope_id as i64,
+                doc_kind,
+                base_seq.0 as i64,
+                ver
+            ])
+            .map_err(oka_store::StoreError::from)?;
+        let mut latest_seq = base_seq;
+        while let Some(row) = rows.next().map_err(oka_store::StoreError::from)? {
+            let dseq: i64 = row.get(0).map_err(oka_store::StoreError::from)?;
+            let chunk = row
+                .get_ref(1)
+                .map_err(oka_store::StoreError::from)?
+                .as_blob()
+                .map_err(|e| oka_store::StoreError::from(rusqlite::Error::from(e)))?;
+            blob.extend_from_slice(chunk);
+            latest_seq = Seq(dseq as u64);
+        }
+        Ok(Some((ver, latest_seq, Bytes::from(blob))))
     }
 
     fn put_doc(
@@ -1635,7 +1688,27 @@ impl DurableTx for MemDurableStore {
         scope_id: u64,
         doc_kind: &str,
     ) -> Result<Option<(u32, Seq, Bytes)>, DurableError> {
-        Ok(self.docs.get(&(scope, scope_id, doc_kind.to_string())).cloned())
+        let key = (scope, scope_id, doc_kind.to_string());
+        let Some((ver, base_seq, base_payload)) = self.docs.get(&key).cloned() else {
+            return Ok(None);
+        };
+        let Some(entries) = self.doc_deltas.get(&key) else {
+            return Ok(Some((ver, base_seq, base_payload)));
+        };
+        let mut tail = entries
+            .range((std::ops::Bound::Excluded(base_seq), std::ops::Bound::Unbounded))
+            .filter(|(_, e)| !e.is_snapshot && e.version == ver)
+            .peekable();
+        if tail.peek().is_none() {
+            return Ok(Some((ver, base_seq, base_payload)));
+        }
+        let mut assembled = base_payload.to_vec();
+        let mut latest_seq = base_seq;
+        for (&seq, entry) in tail {
+            assembled.extend_from_slice(&entry.payload);
+            latest_seq = seq;
+        }
+        Ok(Some((ver, latest_seq, Bytes::from(assembled))))
     }
 
     fn put_doc(

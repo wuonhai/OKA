@@ -982,7 +982,7 @@ pub struct HostPool {
     pub default_quota: TenantQuota,
     governor_router: std::sync::RwLock<Arc<dyn crate::alwayson::GovernorRouter>>,
     outbox_adapters: std::sync::RwLock<FxHashMap<ShortName, Arc<dyn crate::alwayson::OutboxChannelAdapter>>>,
-    tenants: tokio::sync::RwLock<FxHashMap<WorkspaceId, Arc<TenantState>>>,
+    tenants: std::sync::RwLock<FxHashMap<WorkspaceId, Arc<tokio::sync::OnceCell<Arc<TenantState>>>>>,
 }
 
 impl HostPool {
@@ -996,7 +996,6 @@ impl HostPool {
         Self::new_inner(
             server_mode,
             data_root,
-            None,
             default_quota,
             csp,
             signer.clone(),
@@ -1004,6 +1003,7 @@ impl HostPool {
             signer.derive_download_ticket_signer(),
             signer.derive_vault_master_key(),
             true,
+            None,
             None,
             None,
             None,
@@ -1014,16 +1014,15 @@ impl HostPool {
 
     pub fn new_with_shard_config(
         server_mode: ServerMode,
-        shard_config: ShardConfig,
+        data_root: PathBuf,
         default_quota: TenantQuota,
         csp: CspConfig,
         signer: EmbedTokenSigner,
+        shard_cfg: ShardConfig,
     ) -> (Arc<Self>, flume::Receiver<EffectJob>) {
-        let data_root = shard_config.data_dir.clone();
         Self::new_inner(
             server_mode,
             data_root,
-            Some(shard_config),
             default_quota,
             csp,
             signer.clone(),
@@ -1036,6 +1035,7 @@ impl HostPool {
             None,
             None,
             None,
+            Some(shard_cfg),
         )
     }
 
@@ -1050,7 +1050,6 @@ impl HostPool {
         Self::new_inner(
             server_mode,
             data_root,
-            None,
             default_quota,
             csp,
             signer.clone(),
@@ -1060,6 +1059,7 @@ impl HostPool {
             true,
             None,
             Some(accounts),
+            None,
             None,
             None,
             None,
@@ -1081,7 +1081,6 @@ impl HostPool {
         Self::new_inner(
             cfg.mode,
             cfg.data_dir.clone(),
-            None,
             TenantQuota::default(),
             cfg.csp_config(),
             embed_signer,
@@ -1094,6 +1093,7 @@ impl HostPool {
             Some(providers),
             Some(keys),
             Some(routing),
+            None,
         )
     }
 
@@ -1101,7 +1101,6 @@ impl HostPool {
     fn new_inner(
         server_mode: ServerMode,
         data_root: PathBuf,
-        shard_config: Option<ShardConfig>,
         default_quota: TenantQuota,
         csp: CspConfig,
         signer: EmbedTokenSigner,
@@ -1114,11 +1113,12 @@ impl HostPool {
         default_providers: Option<Vec<ModelProviderConfig>>,
         default_provider_keys: Option<FxHashMap<String, String>>,
         default_routing: Option<ModelRoutingConfig>,
+        shard_cfg_override: Option<ShardConfig>,
     ) -> (Arc<Self>, flume::Receiver<EffectJob>) {
         let _ = std::fs::create_dir_all(&data_root);
         let hub = Arc::new(EventRingHub::default());
         let (eff_tx, eff_rx) = flume::unbounded::<EffectJob>();
-        let cfg = shard_config.unwrap_or_else(|| {
+        let cfg = shard_cfg_override.unwrap_or_else(|| {
             let mut cfg = match server_mode {
                 ServerMode::Local => ShardConfig::local(&data_root),
                 ServerMode::Server => ShardConfig::server(&data_root),
@@ -1162,7 +1162,7 @@ impl HostPool {
             default_quota,
             governor_router: std::sync::RwLock::new(Arc::new(crate::alwayson::DefaultPolicyRouter)),
             outbox_adapters: std::sync::RwLock::new(FxHashMap::default()),
-            tenants: tokio::sync::RwLock::new(FxHashMap::default()),
+            tenants: std::sync::RwLock::new(FxHashMap::default()),
         });
         (pool, eff_rx)
     }
@@ -1223,28 +1223,51 @@ impl HostPool {
     }
 
     pub async fn get_or_open_tenant(&self, ws_id: WorkspaceId) -> Result<Arc<TenantState>, oka_store::StoreError> {
-        {
-            let r = self.tenants.read().await;
-            if let Some(t) = r.get(&ws_id) {
-                t.touch(now_ms());
-                return Ok(Arc::clone(t));
+        let cell = {
+            let r = self.tenants.read().expect("tenants lock");
+            if let Some(cell) = r.get(&ws_id) {
+                if let Some(t) = cell.get() {
+                    t.touch(now_ms());
+                    return Ok(Arc::clone(t));
+                }
+                Arc::clone(cell)
+            } else {
+                drop(r);
+                let mut w = self.tenants.write().expect("tenants lock");
+                Arc::clone(
+                    w.entry(ws_id)
+                        .or_insert_with(|| Arc::new(tokio::sync::OnceCell::new())),
+                )
+            }
+        };
+
+        match cell.get_or_try_init(|| self.open_tenant_inner(ws_id)).await {
+            Ok(tenant) => {
+                tenant.touch(now_ms());
+                Ok(Arc::clone(tenant))
+            }
+            Err(err) => {
+                let mut w = self.tenants.write().expect("tenants lock");
+                if let Some(current) = w.get(&ws_id)
+                    && Arc::ptr_eq(current, &cell)
+                    && current.get().is_none()
+                {
+                    w.remove(&ws_id);
+                }
+                Err(err)
             }
         }
+    }
 
-        let mut w = self.tenants.write().await;
-        if let Some(t) = w.get(&ws_id) {
-            t.touch(now_ms());
-            return Ok(Arc::clone(t));
-        }
-
+    async fn open_tenant_inner(&self, ws_id: WorkspaceId) -> Result<Arc<TenantState>, oka_store::StoreError> {
         let workspace_dir = self.data_root.join(format!("ws_{ws_id}"));
         let snap_dir = self.data_root.join(format!("snaps_{ws_id}"));
         let uploads_dir = self.data_root.join(format!("uploads_{ws_id}"));
         let artifacts_dir = self.data_root.join(format!("artifacts_{ws_id}"));
-        let _ = std::fs::create_dir_all(&workspace_dir);
-        let _ = std::fs::create_dir_all(&snap_dir);
-        let _ = std::fs::create_dir_all(&uploads_dir);
-        let _ = std::fs::create_dir_all(&artifacts_dir);
+        let _ = tokio::fs::create_dir_all(&workspace_dir).await;
+        let _ = tokio::fs::create_dir_all(&snap_dir).await;
+        let _ = tokio::fs::create_dir_all(&uploads_dir).await;
+        let _ = tokio::fs::create_dir_all(&artifacts_dir).await;
         let db_path = self.data_root.join(format!("{ws_id}.sqlite"));
 
         let initial_agent_cfg = build_agent_config(&self.default_routing, &self.default_providers);
@@ -1447,7 +1470,7 @@ impl HostPool {
             .unwrap_or((0, None, Vec::new(), None, FxHashMap::default(), None, Vec::new()));
 
         for uid in &stale_upload_ids {
-            let _ = std::fs::remove_file(uploads_dir.join(uid));
+            let _ = tokio::fs::remove_file(uploads_dir.join(uid)).await;
         }
 
         let mut merged_keys: FxHashMap<String, String> = self
@@ -1605,7 +1628,6 @@ impl HostPool {
             ring_orderer: Arc::new(Mutex::new(RingPublishOrderer::default())),
             last_active_ms: AtomicI64::new(ts),
         });
-        w.insert(ws_id, Arc::clone(&tenant));
         Ok(tenant)
     }
 
@@ -1925,26 +1947,40 @@ impl HostPool {
     }
 
     pub async fn tenant_count(&self) -> usize {
-        self.tenants.read().await.len()
+        self.tenants
+            .read()
+            .expect("tenants lock")
+            .values()
+            .filter(|cell| cell.get().is_some())
+            .count()
     }
 
     pub async fn loaded_tenants(&self) -> Vec<Arc<TenantState>> {
-        self.tenants.read().await.values().cloned().collect()
+        self.tenants
+            .read()
+            .expect("tenants lock")
+            .values()
+            .filter_map(|cell| cell.get().cloned())
+            .collect()
     }
 
     /// Evicts idle tenant states and triggers `CoreShardPool::flush_and_evict_idle`.
     pub async fn evict_idle_tenants(&self, now_ms: i64, idle_ttl_ms: i64) -> usize {
         let mut evicted = 0usize;
         {
-            let mut w = self.tenants.write().await;
+            let mut w = self.tenants.write().expect("tenants lock");
             let stale: Vec<WorkspaceId> = w
                 .iter()
-                .filter(|(_, t)| {
+                .filter_map(|(&k, cell)| {
+                    let t = cell.get()?;
                     let last = t.last_active_ms.load(Ordering::Relaxed);
                     let active = t.quota.lock().expect("quota lock").active_tasks();
-                    active == 0 && now_ms.saturating_sub(last) >= idle_ttl_ms
+                    if active == 0 && now_ms.saturating_sub(last) >= idle_ttl_ms {
+                        Some(k)
+                    } else {
+                        None
+                    }
                 })
-                .map(|(&k, _)| k)
                 .collect();
             for id in stale {
                 w.remove(&id);

@@ -1,4 +1,5 @@
-import { colorScheme, Image, reduceMotion, Text, View } from "nsh";
+import { colorScheme, effect, Image, keymap, reduceMotion, Text, View, type JSX, type StyleProp, type ViewStyle } from "nsh";
+import { Dialog } from "nsh/base";
 import { avatarSource } from "../client/identity";
 import { Icon, type IconName } from "./icons";
 import { feedback, pressed } from "./motion";
@@ -119,5 +120,56 @@ export function Pill(props: {
         {props.label}
       </Text>
     </View>
+  );
+}
+
+export function ModalSheet(props: {
+  accessibilityLabel: string;
+  onCancel: () => void;
+  open?: boolean;
+  testID?: string;
+  backdropTestID?: string;
+  role?: "dialog" | "alertdialog";
+  accessibilityDescription?: string;
+  closeOnEscape?: boolean;
+  closeOnBackdropPress?: boolean;
+  autoFocus?: boolean;
+  animation?: "slide" | "fade" | "none";
+  class?: string;
+  style?: StyleProp<ViewStyle>;
+  backdropClass?: string;
+  backdropStyle?: StyleProp<ViewStyle>;
+  children?: JSX.Element;
+}) {
+  effect(() => {
+    if (props.open === false) return;
+    return keymap.bind(
+      "escape",
+      () => {
+        if (props.closeOnEscape !== false) props.onCancel();
+      },
+      { overFocused: true, when: "always" },
+    );
+  });
+  return (
+    <Dialog
+      open={props.open}
+      testID={props.testID}
+      backdropTestID={props.backdropTestID}
+      role={props.role}
+      accessibilityLabel={props.accessibilityLabel}
+      accessibilityDescription={props.accessibilityDescription}
+      onCancel={props.onCancel}
+      closeOnEscape={props.closeOnEscape ?? true}
+      closeOnBackdropPress={props.closeOnBackdropPress ?? true}
+      autoFocus={props.autoFocus}
+      animation={props.animation ?? (reduceMotion() ? "none" : "fade")}
+      class={props.class}
+      style={props.style}
+      backdropClass={props.backdropClass ?? "bg-black/10"}
+      backdropStyle={props.backdropStyle}
+    >
+      {props.children}
+    </Dialog>
   );
 }

@@ -1,0 +1,158 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Dry-run version label (does not publish a GitHub Release)"
+        required: false
+        default: "dry-run"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build Windows Release
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install NSH CLI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          irm https://nsh.dev/install.ps1 | iex
+          $nshBin = Join-Path $env:LOCALAPPDATA "nsh\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $nshBin
+          $env:PATH = "$nshBin;$env:PATH"
+          nsh --version
+
+      - name: Build release package
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File ./scripts/build-release.ps1
+
+      - name: Archive Windows bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Test-Path dist/oka-windows-x64.zip) { Remove-Item -Force dist/oka-windows-x64.zip }
+          Compress-Archive -Path dist/oka-release/* -DestinationPath dist/oka-windows-x64.zip -CompressionLevel Optimal
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: oka-windows-x64
+          path: dist/oka-windows-x64.zip
+          if-no-files-found: error
+
+  build-linux-server:
+    name: Build Linux Server Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install NSH CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "${HOME}/.nsh/bin" >> "${GITHUB_PATH}"
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+          export PATH="${HOME}/.nsh/bin:${HOME}/.local/bin:${PATH}"
+          nsh --version
+
+      - name: Build Web UI & localize
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/linux-release
+          (cd ui && nsh check && nsh package --target web -o ../dist/linux-release/web --icon assets/avatar.png)
+          node scripts/localize-web.mjs dist/linux-release/web/oka/index.html
+
+      - name: Build oka-server (release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p oka-server --bin oka-server
+          cp target/release/oka-server dist/linux-release/oka-server
+          cp deploy/config.example.toml dist/linux-release/config.example.toml
+          cp deploy/cloud-config.example.toml dist/linux-release/cloud-config.example.toml
+          cp "deploy/启动说明.txt" "dist/linux-release/启动说明.txt"
+
+      - name: Archive Linux server bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -czf dist/oka-linux-x64-server.tar.gz -C dist/linux-release .
+
+      - name: Upload Linux server release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: oka-linux-x64-server
+          path: dist/oka-linux-x64-server.tar.gz
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-windows, build-linux-server]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - name: Download built release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -lh
+          sha256sum *.zip *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --generate-notes \
+            --title "OKA ${GITHUB_REF_NAME}"

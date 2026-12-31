@@ -51,10 +51,11 @@ async fn publish_event_does_not_starve_two_worker_runtime_under_delayed_flush() 
 
     let (pool, _eff_rx) = HostPool::new_with_shard_config(
         ServerMode::Local,
-        cfg,
+        dir.path().to_path_buf(),
         TenantQuota::default(),
         CspConfig::default(),
         EmbedTokenSigner::random(),
+        cfg,
     );
     let tenant = pool
         .get_or_open_tenant(DEFAULT_LOCAL_WORKSPACE_ID)
@@ -170,10 +171,11 @@ async fn bench_16_streams_55ms_with_10ms_flush_delay() {
 
     let (pool, _eff_rx) = HostPool::new_with_shard_config(
         ServerMode::Local,
-        cfg,
+        dir.path().to_path_buf(),
         TenantQuota::default(),
         CspConfig::default(),
         EmbedTokenSigner::random(),
+        cfg,
     );
     let tenant = pool
         .get_or_open_tenant(DEFAULT_LOCAL_WORKSPACE_ID)

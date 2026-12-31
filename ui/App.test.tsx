@@ -220,3 +220,16 @@ test("桌面更多菜单从设置打开日程计划", async () => {
   await app.press("日程计划");
   expect(app.texts()).toContain("轻待办");
 });
+
+test("搜索弹窗关闭按钮尺寸满足 24px 且在矮屏下不与搜索框重叠", async () => {
+  const app = await open("./App.tsx", { ...desktop, height: 320, reducedMotion: true });
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:search");
+  const dismiss = app.layout("关闭搜索")!;
+  const searchInput = app.layout("id:search")!;
+  expect(dismiss.height).toBe(24);
+  expect(dismiss.width).toBeGreaterThanOrEqual(24);
+  expect(dismiss.x).toBeGreaterThanOrEqual(searchInput.x + searchInput.width);
+  await app.press("关闭搜索");
+  expect(app.shows("id:search")).toBe(false);
+});

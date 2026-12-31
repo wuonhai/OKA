@@ -1,7 +1,7 @@
-import { cleanup, computed, keymap, Scroll, signal, Text, View, windowSize } from "nsh";
+import { computed, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Input } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
-import { ink, RoundButton } from "../design/controls";
+import { ink, ModalSheet, RoundButton } from "../design/controls";
 import { Icon } from "../design/icons";
 import { enter, feedback, pressed } from "../design/motion";
 import type { ModelOption, ModelProviderConfig } from "../protocol/types";
@@ -80,16 +80,9 @@ export function ByokModelModal(props: {
   const busy = signal(false);
   const error = signal<string | null>(null);
   const testResult = signal<{ ok: boolean; text: string } | null>(null);
-
-  cleanup(
-    keymap.bind(
-      "escape",
-      () => {
-        if (!busy() && !discovering()) props.onClose();
-      },
-      { when: "always", overFocused: true },
-    ),
-  );
+  const close = () => {
+    if (!busy()) props.onClose();
+  };
 
   const filteredDiscovered = computed(() => {
     const q = modelSearch().trim().toLowerCase();
@@ -359,23 +352,29 @@ export function ByokModelModal(props: {
   const hiddenCount = () => Math.max(0, filteredDiscovered().length - 80);
 
   return (
-    <View testID="byok-modal" class="absolute inset-0 z-40 items-center justify-center px-3">
-      <View class="absolute inset-0 bg-black/25" style={enter("scrim")} onPress={busy() ? undefined : props.onClose} />
-      <View
-        style={{ ...enter("dialog"), maxHeight: windowSize().height - 32 }}
-        class="w-full max-w-[520px] gap-4 rounded-[28px] border border-border bg-background p-6 shadow-2xl"
-      >
-        <View class="flex-row items-center justify-between">
-          <View class="gap-0.5">
-            <Text class="text-lg font-bold text-foreground">
-              {editing ? "编辑模型供应商" : "配置 BYOK 模型"}
-            </Text>
-            <Text class="text-xs text-muted-foreground">
-              支持 OpenAI Responses、OpenAI Completions 与 Anthropic Messages
-            </Text>
-          </View>
-          <RoundButton icon="close" label="关闭模型配置" size={28} glyph={14} elevated onPress={props.onClose} />
+    <ModalSheet
+      testID="byok-modal"
+      accessibilityLabel={editing ? "编辑模型供应商" : "配置 BYOK 模型"}
+      onCancel={close}
+      closeOnBackdropPress={!busy()}
+      closeOnEscape={!busy()}
+      animation="none"
+      backdropClass="bg-black/25"
+      backdropStyle={enter("scrim")}
+      style={{ ...enter("dialog"), maxHeight: windowSize().height - 32 }}
+      class="m-auto w-[92%] max-w-[520px] gap-4 rounded-[28px] border border-border bg-background p-6 shadow-2xl"
+    >
+      <View class="flex-row items-center justify-between">
+        <View class="gap-0.5">
+          <Text class="text-lg font-bold text-foreground">
+            {editing ? "编辑模型供应商" : "配置 BYOK 模型"}
+          </Text>
+          <Text class="text-xs text-muted-foreground">
+            支持 OpenAI Responses、OpenAI Completions 与 Anthropic Messages
+          </Text>
         </View>
+        <RoundButton icon="close" label="关闭模型配置" size={28} glyph={14} elevated onPress={close} />
+      </View>
 
         <Scroll class="shrink" contentClass="gap-3.5 pb-1" keyboardShouldPersistTaps="handled">
           <View class="gap-1.5">
@@ -583,8 +582,8 @@ export function ByokModelModal(props: {
                       <View
                         class={
                           isPrimary
-                            ? "flex-row items-center gap-1 rounded-full bg-foreground pl-2.5 pr-1 py-1"
-                            : "flex-row items-center gap-1 rounded-full bg-muted pl-2.5 pr-1 py-1"
+                            ? "flex-row items-center gap-1.5 rounded-full bg-foreground pl-2.5 pr-1 py-0.5"
+                            : "flex-row items-center gap-1.5 rounded-full bg-muted pl-2.5 pr-1 py-0.5"
                         }
                       >
                         <View
@@ -594,7 +593,7 @@ export function ByokModelModal(props: {
                             multiModified.set(true);
                             primaryModelId.set(m.id);
                           }}
-                          class="flex-row items-center gap-1"
+                          class="min-h-6 flex-row items-center gap-1"
                         >
                           <Text
                             class={
@@ -613,7 +612,7 @@ export function ByokModelModal(props: {
                           role="button"
                           accessibilityLabel={"移除模型 " + m.id}
                           onPress={() => removeSelectedModel(m.id)}
-                          class="size-4 items-center justify-center rounded-full hover:opacity-70"
+                          class="size-6 items-center justify-center rounded-full hover:opacity-70"
                         >
                           <Icon name="close" size={10} color={isPrimary ? "#ffffff" : ink()} />
                         </View>
@@ -675,7 +674,6 @@ export function ByokModelModal(props: {
             <Text class="text-sm font-semibold text-white">保存并启用</Text>
           </View>
         </View>
-      </View>
-    </View>
+    </ModalSheet>
   );
 }
