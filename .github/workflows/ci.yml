@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust Check, Clippy & Test
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting (advisory)
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+
+      - name: Check workspace (all targets)
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Check no-default-features crates
+        run: |
+          cargo check -p oka-store --no-default-features --locked
+          cargo check -p oka-ai --no-default-features --locked
+
+      - name: Run Clippy (all targets)
+        run: cargo clippy --workspace --all-targets --locked
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+  ui:
+    name: UI Check & Offline Tests (NSH)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup NSH 0.12.0
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: "v0.12.0"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify NSH version
+        run: nsh --version
+
+      - name: Run NSH type check
+        working-directory: ui
+        run: nsh check
+
+      - name: Run NSH offline tests
+        working-directory: ui
+        run: nsh test --offline
+
+      - name: Check helper script syntax
+        run: node --check scripts/localize-web.mjs
