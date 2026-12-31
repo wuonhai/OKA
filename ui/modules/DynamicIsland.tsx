@@ -24,8 +24,9 @@ import { deriveIslandSnapshot, type IslandPhase, type IslandSnapshot } from "../
 import { isFinished } from "../client/goals";
 import type { OkaStore } from "../client/okaClient";
 import { ActivityGlyph, createActivityAnimation } from "../design/ActivityGlyph";
+import { Pressable } from "../design/controls";
 import { Icon } from "../design/icons";
-import { feedback, pressed } from "../design/motion";
+import { focusRing } from "../design/motion";
 import { createOkaDoneAnimation, OkaDoneGlyph, OkaLogoMark } from "../design/OkaDoneGlyph";
 
 export interface DynamicIslandProps {
@@ -608,6 +609,7 @@ export function DynamicIsland(props: DynamicIslandProps) {
           role="button"
           accessibilityLabel="收起灵动岛"
           onPress={collapse}
+          focusStyle={focusRing({ inset: true })}
           class="absolute inset-x-0 top-0 z-20"
           style={{ height: windowSize().height, backgroundColor: "transparent" }}
         />
@@ -629,7 +631,7 @@ export function DynamicIsland(props: DynamicIslandProps) {
               scale: [compactPullScaleX, compactPullScaleY],
             }}
           >
-            <View
+            <Pressable
               ref={(r) => {
                 compactRef = r;
               }}
@@ -793,7 +795,7 @@ export function DynamicIsland(props: DynamicIslandProps) {
                   </View>
                 )}
               </View>
-            </View>
+            </Pressable>
 
             {/* Unclipped confetti burst anchored outside the overflow-hidden capsule */}
             {showConfetti() ? (
@@ -847,7 +849,7 @@ export function DynamicIsland(props: DynamicIslandProps) {
 
               <View class="flex-1 p-4" style={{ paddingTop: props.compact ? 14 : 16 }}>
                 {/* Expanded Header: UI-thread swipe-up collapse + tap collapse */}
-                <View
+                <Pressable
                   role="button"
                   accessibilityLabel="收起详情"
                   pan={{ y: expandedDragY }}
@@ -914,7 +916,7 @@ export function DynamicIsland(props: DynamicIslandProps) {
                       <Text class="text-[11px] font-medium text-red-200">{shownSnap().mobileStatus}</Text>
                     </View>
                   )}
-                </View>
+                </Pressable>
 
                 {/* Inner Detail Panel with staggered entrance */}
                 <View
@@ -962,77 +964,65 @@ export function DynamicIsland(props: DynamicIslandProps) {
                         {props.compact ? (
                           <>
                             {props.onOpenProfileSheet ? (
-                              <View
+                              <Pressable
                                 role="button"
                                 accessibilityLabel="助手资料"
                                 onPress={() => runQuickAction(props.onOpenProfileSheet)}
-                                style={feedback()}
-                                activeStyle={pressed()}
                                 class="rounded-full bg-white/10 px-2.5 py-1 hover:bg-white/18"
                               >
                                 <Text class="text-[11px] font-medium text-white">助手资料</Text>
-                              </View>
+                              </Pressable>
                             ) : null}
                             {props.onOpenGoals ? (
-                              <View
+                              <Pressable
                                 role="button"
                                 accessibilityLabel="打开目标"
                                 onPress={() => runQuickAction(props.onOpenGoals)}
-                                style={feedback()}
-                                activeStyle={pressed()}
                                 class="rounded-full bg-white/10 px-2.5 py-1 hover:bg-white/18"
                               >
                                 <Text class="text-[11px] font-medium text-white">目标</Text>
-                              </View>
+                              </Pressable>
                             ) : null}
                           </>
                         ) : (
                           <>
-                            <View
+                            <Pressable
                               role="button"
                               accessibilityLabel="修改名称"
                               onPress={() => runQuickAction(() => props.onProfile("name"))}
-                              style={feedback()}
-                              activeStyle={pressed()}
                               class="rounded-full bg-white/10 px-2.5 py-1 hover:bg-white/18"
                             >
                               <Text class="text-[11px] font-medium text-white">修改名称</Text>
-                            </View>
-                            <View
+                            </Pressable>
+                            <Pressable
                               role="button"
                               accessibilityLabel="更换头像"
                               onPress={() => runQuickAction(() => props.onProfile("avatar"))}
-                              style={feedback()}
-                              activeStyle={pressed()}
                               class="rounded-full bg-white/10 px-2.5 py-1 hover:bg-white/18"
                             >
                               <Text class="text-[11px] font-medium text-white">更换头像</Text>
-                            </View>
+                            </Pressable>
                             {canShowModels() ? (
-                              <View
+                              <Pressable
                                 role="button"
                                 accessibilityLabel="打开模型中心"
                                 onPress={() => runQuickAction(props.onOpenModels)}
-                                style={feedback()}
-                                activeStyle={pressed()}
                                 class="rounded-full bg-[#388bff]/25 px-2.5 py-1 hover:bg-[#388bff]/35"
                               >
                                 <Text class="text-[11px] font-medium text-[#bfdbfe]">模型中心</Text>
-                              </View>
+                              </Pressable>
                             ) : null}
                           </>
                         )}
                         {props.onOpenSettings ? (
-                          <View
+                          <Pressable
                             role="button"
                             accessibilityLabel="打开设置"
                             onPress={() => runQuickAction(props.onOpenSettings)}
-                            style={feedback()}
-                            activeStyle={pressed()}
                             class="rounded-full bg-white/10 px-2.5 py-1 hover:bg-white/18"
                           >
                             <Text class="text-[11px] font-medium text-white">设置</Text>
-                          </View>
+                          </Pressable>
                         ) : null}
                       </View>
                     </View>

@@ -1,9 +1,9 @@
 import { cleanup, computed, effect, keymap, keyboardFrame, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Input } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
-import { ink, ModalSheet, RoundButton, secondary } from "../design/controls";
+import { ink, ModalSheet, Pressable, RoundButton, secondary } from "../design/controls";
 import { Icon, type IconName } from "../design/icons";
-import { enter, feedback, pressed } from "../design/motion";
+import { enter } from "../design/motion";
 import type { Artifact, SearchHit } from "../protocol/types";
 import { destinations, type Page } from "./Navigation";
 import { relativeTime } from "./discover";
@@ -220,12 +220,10 @@ export function Search(props: {
           {matches()
             .slice(start())
             .map((r, i) => (
-              <View
+              <Pressable
                 role="button"
                 accessibilityLabel={"打开" + r.label}
                 onPress={() => run(r)}
-                style={feedback()}
-                activeStyle={pressed()}
                 class={
                   cursor() === i + start()
                     ? "h-12 flex-row items-center gap-2 rounded-xl bg-[#f3f4f5] dark:bg-muted px-1.5"
@@ -248,7 +246,7 @@ export function Search(props: {
                     ) : null}
                   </View>
                 </View>
-              </View>
+              </Pressable>
             ))}
         </Scroll>
     </ModalSheet>

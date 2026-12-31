@@ -3,18 +3,18 @@ import { Dialog } from "nsh/base";
 import { Icon } from "../design/icons";
 import { addGoalDraft, goalRows, isFinished, type Goal } from "../client/goals";
 import { GoalRow } from "./GoalRow";
-import { ink, secondary } from "../design/controls";
-import { enter, feedback, pressed } from "../design/motion";
+import { ink, Pressable, secondary } from "../design/controls";
+import { enter } from "../design/motion";
 import { CompletedGoals, GoalMenu } from "./GoalMenu";
 import { DiscoverHeader, type HeaderProps } from "./DiscoverActions";
 import { localFlags, type DiscoverProps } from "./discover";
 
 function CloseButton(props: { onPress: () => void }) {
   return (
-    <View role="button" accessibilityLabel="关闭目标窗口" onPress={props.onPress}
+    <Pressable role="button" accessibilityLabel="关闭目标窗口" onPress={props.onPress}
       class="size-7 items-center justify-center rounded-full bg-card shadow-sm hover:bg-muted">
       <Icon name="close" size={15} color={ink()} />
-    </View>
+    </Pressable>
   );
 }
 
@@ -50,11 +50,10 @@ function GroupTitle(props: { personal: boolean; first: boolean; phone: boolean; 
         {props.personal ? "个人目标" : "追踪"}
       </Text>
       {props.phone && props.first ? (
-        <View role="button" accessibilityLabel="添加目标" onPress={props.onAdd}
-          hitSlop={10} class="size-6 items-center justify-center rounded-full hover:bg-muted"
-          style={feedback()} activeStyle={pressed()}>
+        <Pressable role="button" accessibilityLabel="添加目标" onPress={props.onAdd}
+          hitSlop={10} class="size-6 items-center justify-center rounded-full hover:bg-muted">
           <Icon name="plus" size={24} color={secondary()} strokeWidth={1.4} />
-        </View>
+        </Pressable>
       ) : null}
     </View>
   );
@@ -194,12 +193,12 @@ export function Goals(props: DiscoverProps & HeaderProps) {
           <Text class="text-[16px] text-foreground">{"确定删除「" + deleting()?.title + "」吗？" +
             ("kind" in deleting()! ? "对应的定时计划也会删除。" : "对应的待办也会删除。")}</Text>
           <View class="flex-row justify-end gap-2">
-            <View role="button" disabled={busy()} onPress={close} class="rounded-full bg-muted px-4 py-2">
+            <Pressable role="button" disabled={busy()} onPress={close} class="rounded-full bg-muted px-4 py-2">
               <Text class="text-[15px] text-foreground">取消</Text>
-            </View>
-            <View role="button" disabled={busy()} onPress={() => void confirmDelete()} class="rounded-full bg-destructive px-4 py-2">
+            </Pressable>
+            <Pressable role="button" disabled={busy()} onPress={() => void confirmDelete()} class="rounded-full bg-destructive px-4 py-2">
               <Text class="text-[15px] text-destructive-foreground">确认删除</Text>
-            </View>
+            </Pressable>
           </View>
           {error() ? <Text class="text-sm text-destructive">{error()}</Text> : null}
         </Dialog>

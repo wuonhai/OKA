@@ -1,9 +1,9 @@
 import { reduceMotion, signal, Text, View } from "nsh";
 import { Menu, MenuItem, MenuSeparator } from "nsh/base";
 import { goalDiscussion, goalSummary, isFinished, renameGoalDraft, subGoalDraft, type Goal } from "../client/goals";
-import { ink, secondary } from "../design/controls";
+import { ink, Pressable, secondary } from "../design/controls";
 import { Icon, type IconName } from "../design/icons";
-import { feedback, pressed } from "../design/motion";
+import { feedback, focusRing, pressed } from "../design/motion";
 import type { ContextRef } from "../protocol/types";
 
 function Item(props: { icon: IconName; label: string; run: () => void; disabled?: boolean; danger?: boolean }) {
@@ -52,7 +52,7 @@ export function GoalRow(props: {
       class={props.phone ? "-mr-2 flex-row items-start gap-2 rounded-xl px-2 py-2.5 hover:bg-muted" : hover() && !menu()
         ? "-mr-2 flex-row items-start gap-3 rounded-xl bg-[#f2f3f5] px-2 py-3 dark:bg-muted"
         : "-mr-2 flex-row items-start gap-3 rounded-xl px-2 py-3"}>
-      <View role="checkbox" accessibilityState={{ checked: done(), busy: props.pending }} disabled={props.pending}
+      <Pressable role="checkbox" accessibilityState={{ checked: done(), busy: props.pending }} disabled={props.pending}
         accessibilityLabel={"完成 " + props.item.title}
         onMouseEnter={() => preview.set(true)} onMouseLeave={() => preview.set(false)}
         onPress={props.onToggle} hitSlop={4}
@@ -68,9 +68,9 @@ export function GoalRow(props: {
             {preview() ? <Icon name="check" size={13} color={secondary()} strokeWidth={2.4} /> : null}
           </View>
         )}
-      </View>
-      <View role="button" accessibilityLabel={"讨论 " + props.item.title} class="flex-1 gap-0.5"
-        onPress={discuss} onLongPress={open} style={feedback()} activeStyle={{ opacity: 0.7 }}>
+      </Pressable>
+      <Pressable role="button" accessibilityLabel={"讨论 " + props.item.title} class="flex-1 gap-0.5"
+        onPress={discuss} onLongPress={open} activeStyle={{ opacity: 0.7 }}>
         <Text class={done() ? "text-[16px] font-medium leading-[22px] text-muted-foreground"
           : props.phone ? "text-[16px] font-bold leading-[22px] text-foreground"
           : "text-[16px] font-medium leading-[22px] text-foreground"}>{props.item.title}</Text>
@@ -80,7 +80,7 @@ export function GoalRow(props: {
             {summary()}
           </Text>
         ) : null}
-      </View>
+      </Pressable>
       <Menu open={menu()} onOpenChange={({ open }) => menu.set(open)}
         presentation="popover" align="end" offset={5}
         popupClass="w-[224px] rounded-[16px] bg-card p-1.5 shadow-xl"
@@ -91,7 +91,7 @@ export function GoalRow(props: {
           <View accessibilityLabel={"管理目标 " + props.item.title}
             style={{ ...feedback(), opacity: props.phone || props.narrow || menu() || hover() ? 1 : 0 }}
             hitSlop={props.phone ? 8 : 0}
-            focusStyle={{ opacity: 1 }} activeStyle={pressed()}
+            focusStyle={{ ...focusRing(), opacity: 1 }} activeStyle={pressed()}
             class="size-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10">
             <Icon name={props.phone ? "dots" : "dotsH"} size={props.phone ? 22 : 16} color={secondary()} strokeWidth={props.phone ? 3 : 2.5} />
           </View>

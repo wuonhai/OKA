@@ -3,8 +3,9 @@ import { cleanup, computed, createMotion, effect, Image, keyboardFrame, reduceMo
 import { Dialog, Input, Menu } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
 import type { LibraryItem } from "../client/library";
+import { Pressable } from "../design/controls";
 import { Icon, type IconName } from "../design/icons";
-import { feedback, pressed } from "../design/motion";
+import { focusRing } from "../design/motion";
 import { LibraryAction, LocalPhoto, menuStyle, mediaKind } from "./LibraryItems";
 
 import type { ContextRef } from "../protocol/types";
@@ -22,11 +23,10 @@ type GalleryProps = {
 
 function IconButton(props: { icon: IconName; label: string; press: () => void }) {
   return (
-    <View role="button" hitSlop={2} accessibilityLabel={props.label} onPress={props.press}
-      class="size-10 items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
-      style={feedback()} activeStyle={pressed()}>
+    <Pressable role="button" hitSlop={2} accessibilityLabel={props.label} onPress={props.press}
+      class="size-10 items-center justify-center rounded-full bg-white/10 hover:bg-white/20">
       <Icon name={props.icon} size={19} color="#fff" />
-    </View>
+    </Pressable>
   );
 }
 
@@ -93,17 +93,16 @@ export function MediaViewer(props: GalleryProps) {
     <Scroll horizontal={!desktop()} scrollbar={false} class={desktop() ? "w-[108px] pt-6" : "mx-3 h-[66px]"}
       contentClass={desktop() ? "items-center gap-3 pb-5" : "flex-row items-center gap-2"}>
       {gallery().map((item) => (
-        <View role="button" accessibilityLabel={"预览 " + item.title}
+        <Pressable role="button" accessibilityLabel={"预览 " + item.title}
           accessibilityState={{ selected: props.item.id === item.id }}
           onPress={() => { if (props.item.id !== item.id) props.onOpen(item); }}
-          style={feedback()} activeStyle={pressed()}
           class={(desktop() ? "size-[68px] rounded-[18px]" : "size-14 rounded-[15px]") +
             (props.item.id === item.id ? " border-2 border-white p-0.5" : " border-2 border-transparent p-0.5 opacity-60 hover:opacity-100")}>
           <View class="flex-1 items-center justify-center overflow-hidden rounded-[13px] bg-white/15">
             {item.kind === "image" ? <LocalPhoto store={props.store} item={item} small /> :
               <Icon name="video" color="#ffffff" size={22} />}
           </View>
-        </View>
+        </Pressable>
       ))}
     </Scroll>
   );
@@ -123,15 +122,15 @@ export function MediaViewer(props: GalleryProps) {
           <IconButton icon="zoomOut" label="缩小" press={() => magnify(-0.5)} />
           <IconButton icon="zoomIn" label="放大" press={() => magnify(0.5)} />
         </> : null}
-        <Menu {...menuStyle()} trigger={<View hitSlop={2} class="size-10 items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
+        <Menu {...menuStyle()} trigger={<View hitSlop={2} focusStyle={focusRing()} class="size-10 items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
           accessibilityLabel="预览选项"><Icon name="dotsH" color="#fff" size={21} /></View>}>
           {props.item.downloadable ? <LibraryAction label="保存文件" icon="download" run={props.onDownload} /> : null}
           <LibraryAction label="在聊天中讨论" icon="chat" run={discuss} />
         </Menu>
-        <View role="button" hitSlop={2} accessibilityLabel="查看原消息" onPress={() => props.onOrigin(props.item)}
-          class="h-10 justify-center rounded-full bg-white px-4" style={feedback()} activeStyle={pressed()}>
+        <Pressable role="button" hitSlop={2} accessibilityLabel="查看原消息" onPress={() => props.onOrigin(props.item)}
+          class="h-10 justify-center rounded-full bg-white px-4">
           <Text class="text-[14px] font-semibold text-[#151515]">查看原消息</Text>
-        </View>
+        </Pressable>
       </View>
       <View class="flex-1 flex-row">
         {desktop() && gallery().length > 1 ? thumbs() : null}

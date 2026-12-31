@@ -1,8 +1,9 @@
 import { computed, createMotion, reduceMotion, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Input, Select, Switch } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
-import { ink, ModalSheet, Pill, RoundButton, secondary } from "../design/controls";
+import { ink, ModalSheet, Pill, Pressable, RoundButton, secondary } from "../design/controls";
 import { Icon } from "../design/icons";
+import { focusRing } from "../design/motion";
 import type { Schedule, TodoItem, Watcher } from "../protocol/types";
 import { Actions } from "./DiscoverActions";
 
@@ -55,7 +56,7 @@ function Choice(props: {
       popupClass="min-w-[152px] rounded-2xl border border-border bg-card p-1.5 shadow-lg"
       itemClass="h-10 justify-center rounded-xl px-3 text-[15px] text-foreground focus:bg-muted selected:font-semibold"
       trigger={
-        <View class="h-11 flex-row items-center justify-between gap-2 rounded-xl bg-muted px-3 hover:opacity-80">
+        <View focusStyle={focusRing()} class="h-11 flex-row items-center justify-between gap-2 rounded-xl bg-muted px-3 hover:opacity-80">
           <Text class="text-[15px] text-foreground">{props.options[props.value]}</Text>
           <Icon name="chevronDown" size={15} color={secondary()} />
         </View>
@@ -207,7 +208,7 @@ function EntryDialog(props: {
       {error() ? <Text class="text-sm text-destructive">{error()}</Text> : null}
       <View class="flex-row items-center gap-2.5">
         {item ? (
-          <View role="button" onPress={() => {
+          <Pressable role="button" onPress={() => {
             if (busy()) return;
             deleting.update((v) => !v);
             error.set("");
@@ -215,15 +216,15 @@ function EntryDialog(props: {
             <Text class={deleting() ? "text-[15px] text-foreground" : "text-[15px] text-destructive"}>
               {deleting() ? "取消" : "删除" + noun}
             </Text>
-          </View>
+          </Pressable>
         ) : null}
-        <View role="button" onPress={() => void submit()}
+        <Pressable role="button" onPress={() => void submit()}
           class={deleting() ? "h-11 flex-1 items-center justify-center rounded-full bg-destructive transition duration-150 hover:opacity-90 active:scale-95"
             : "h-11 flex-1 items-center justify-center rounded-full bg-primary transition duration-150 hover:opacity-90 active:scale-95"}>
           <Text class={deleting() ? "text-[15px] font-semibold text-destructive-foreground" : "text-[15px] font-semibold text-white"}>
             {busy() ? "保存中…" : deleting() ? "确认删除" : item ? "保存更改" : "创建" + noun}
           </Text>
-        </View>
+        </Pressable>
       </View>
     </ModalSheet>
   );
@@ -246,29 +247,29 @@ function EntryRow(props: { store: OkaStore; entry: Entry; edit: () => void }) {
           <Icon name={watcher ? "radio" : "calendar"} size={21} color={finished ? secondary() : ink()} strokeWidth={1.5} />
         </View>
       ) : (
-        <View role="checkbox" accessibilityState={{ checked: finished }} accessibilityLabel={(finished ? "重新打开 " : "完成 ") + title}
+        <Pressable role="checkbox" accessibilityState={{ checked: finished }} accessibilityLabel={(finished ? "重新打开 " : "完成 ") + title}
           onPress={() => void store.toggleTodo(entry)} class="size-6 items-center justify-center rounded-lg transition duration-150 hover:bg-muted active:scale-90">
           <View class={finished ? "size-[18px] items-center justify-center rounded-[3px] bg-[#018319]"
             : "size-[18px] rounded-[3px] border-2 border-[#717171] dark:border-[#a7a7a7]"}>
             {finished ? <Icon name="check" size={14} color="#ffffff" strokeWidth={2.2} /> : null}
           </View>
-        </View>
+        </Pressable>
       )}
       <View class="flex-1 gap-2">
-        <View role="button" accessibilityLabel={"编辑 " + title} onPress={props.edit}
+        <Pressable role="button" accessibilityLabel={"编辑 " + title} onPress={props.edit}
           class="gap-1 rounded-lg transition-colors duration-150 hover:bg-muted/50">
           <Text class={finished ? "text-[16px] font-medium leading-6 text-muted-foreground"
             : "text-[16px] font-semibold leading-6 text-foreground"}>{title}</Text>
           {detail ? <Text class="text-sm leading-5 text-muted-foreground">{detail}</Text> : null}
           {watcher ? <Text class="text-sm leading-5 text-muted-foreground" style={{ numberOfLines: 1 }}>{watcher.target}</Text> : null}
           {watcher || plan ? <Text class="text-[15px] leading-[21px] text-foreground">{plan?.prompt ?? watcher?.conditionSummary}</Text> : null}
-        </View>
+        </Pressable>
         {watcher ? (
-          <View role="button" accessibilityLabel={"试运行 " + title} onPress={() => void store.dryRunWatcher(watcher)}
+          <Pressable role="button" accessibilityLabel={"试运行 " + title} onPress={() => void store.dryRunWatcher(watcher)}
             class="self-start flex-row items-center gap-1 rounded-full bg-muted px-3 py-1.5 transition duration-150 hover:opacity-75 active:scale-95">
             <Icon name="refresh" size={13} color={ink()} />
             <Text class="text-[13px] font-medium text-foreground">试运行</Text>
-          </View>
+          </Pressable>
         ) : null}
       </View>
       {!finished && (plan || watcher) ? (
@@ -340,11 +341,11 @@ export function SchedulesView(props: { store: OkaStore }) {
         ) : null}
         <View class="mt-6 flex-row items-center border-b border-border" style={{ gap: width() < 440 ? 16 : 26 }}>
           {tabs.map(([id, label]) => (
-            <View role="button" accessibilityState={{ selected: tab() === id }} onPress={() => showTab(id)}
+            <Pressable role="button" accessibilityState={{ selected: tab() === id }} onPress={() => showTab(id)}
               class={tab() === id ? "h-11 justify-center border-b-2 border-foreground transition-colors duration-150"
                 : "h-11 justify-center border-b-2 border-transparent transition-colors duration-150 hover:opacity-80"}>
               <Text class={tab() === id ? "text-[16px] font-semibold text-foreground" : "text-[16px] text-muted-foreground"}>{label}</Text>
-            </View>
+            </Pressable>
           ))}
           <View class="ml-auto flex-row items-center gap-2">
             {filter() !== "all" && width() > 500 ? <Text class="text-sm text-muted-foreground">{filters[tab()][filter()]}</Text> : null}

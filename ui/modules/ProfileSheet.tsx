@@ -3,9 +3,9 @@ import { Menu, MenuItem } from "nsh/base";
 import { goalSummary, isFinished, type Goal } from "../client/goals";
 import { displayName } from "../client/identity";
 import type { OkaStore } from "../client/okaClient";
-import { Avatar, ink, secondary } from "../design/controls";
+import { Avatar, ink, Pressable, secondary } from "../design/controls";
 import { Icon } from "../design/icons";
-import { feedback, pressed, resizePanes } from "../design/motion";
+import { feedback, focusRing, pressed, resizePanes } from "../design/motion";
 
 type Props = {
   store: OkaStore;
@@ -77,15 +77,15 @@ function ActivityGroup(props: { label: string; rows: Activity[]; collapsed?: boo
   const expanded = signal(!props.collapsed);
   return (
     <View>
-      <View role="button" accessibilityLabel={props.label} accessibilityState={{ expanded: expanded() }}
+      <Pressable role="button" accessibilityLabel={props.label} accessibilityState={{ expanded: expanded() }}
         onPress={() => { resizePanes(); expanded.set(!expanded()); }}
-        class="h-12 flex-row items-center justify-between" style={feedback()} activeStyle={pressed()}>
+        class="h-12 flex-row items-center justify-between">
         <Text class="text-[17px] font-semibold text-foreground">{props.label}</Text>
         <View class="size-5 items-center justify-center"
           style={{ ...feedback(), transitionProperty: "rotate", rotate: expanded() ? "0deg" : "180deg" }}>
           <Icon name="chevronDown" size={13} color={secondary()} strokeWidth={3} />
         </View>
-      </View>
+      </Pressable>
       {expanded() ? props.rows.map((row) => (
         <View class="flex-row gap-3.5 py-3 pl-1">
           <View class="mt-0.5 size-9 items-center justify-center rounded-full bg-linear-to-br from-[#687f97] to-[#90809e]">
@@ -113,7 +113,7 @@ function Identity(props: Pick<Props, "store" | "onPrompt"> & { children?: JSX.El
         popupStartingClass={reduceMotion() ? "" : "opacity-0 scale-90 -translate-y-1"}
         popupEndingClass={reduceMotion() ? "" : "opacity-0 scale-90 -translate-y-1"}
         trigger={
-          <View accessibilityLabel="编辑助手资料" style={feedback()} activeStyle={pressed()} class="rounded-full">
+          <View accessibilityLabel="编辑助手资料" style={feedback()} activeStyle={pressed()} focusStyle={focusRing()} class="rounded-full">
             <Avatar size={80} />
             <View class="absolute bottom-0 right-0 size-7 items-center justify-center rounded-full bg-muted dark:bg-[#323335]">
               <Icon name="newChat" size={16} color={ink()} />
@@ -132,13 +132,13 @@ function Identity(props: Pick<Props, "store" | "onPrompt"> & { children?: JSX.El
         </MenuItem>
       </Menu>
       <View class="w-full items-center pt-5" style={{ ...profileIn(), transformOrigin: "50% -40px" }}>
-        <View role="button" accessibilityLabel="编辑助手名称" onPress={() => editing.set(true)}
-          class="max-w-full items-center" style={feedback()} activeStyle={pressed()}>
+        <Pressable role="button" accessibilityLabel="编辑助手名称" onPress={() => editing.set(true)}
+          class="max-w-full items-center">
           <Text class="text-center text-[24px] font-bold leading-[32px] text-foreground" style={{ numberOfLines: 1 }}>
             {displayName(props.store.bootstrap().profile)}
           </Text>
           <Text class="text-[16px] font-medium leading-[21px] text-muted-foreground dark:text-[#99999f]">在线</Text>
-        </View>
+        </Pressable>
         {props.children}
       </View>
     </View>
@@ -168,21 +168,20 @@ export function ProfileSheet(props: Props) {
           <Identity store={props.store} onPrompt={props.onPrompt}>
             <View class="w-full">
               <View class="mt-5 mb-2 h-14 flex-row rounded-full bg-muted p-1.5 dark:bg-[#1f1f21]">
-                <View role="button" accessibilityLabel="活动记录" accessibilityState={{ selected: true }}
+                <Pressable role="button" accessibilityLabel="活动记录" accessibilityState={{ selected: true }}
                   class="flex-1 items-center justify-center gap-1 rounded-full bg-card dark:bg-[#27272a]"
-                  onPress={() => list?.scrollTo({ y: 0, animated: !reduceMotion() })} style={feedback()} activeStyle={pressed()}>
+                  onPress={() => list?.scrollTo({ y: 0, animated: !reduceMotion() })}>
                   {[0, 1, 2].map(() => (
                     <View class="flex-row items-center gap-1">
                       <View class="size-0.5 rounded-full bg-foreground" />
                       <View class="h-[1.5px] w-3 rounded-full bg-foreground" />
                     </View>
                   ))}
-                </View>
-                <View role="button" accessibilityLabel="打开目标面板" onPress={props.onGoals}
-                  class="flex-1 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/5"
-                  style={feedback()} activeStyle={pressed()}>
+                </Pressable>
+                <Pressable role="button" accessibilityLabel="打开目标面板" onPress={props.onGoals}
+                  class="flex-1 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/5">
                   <Icon name="goal" size={21} color={ink()} />
-                </View>
+                </Pressable>
               </View>
               {scheduled().length ? <ActivityGroup collapsed label={scheduled().length + "项预定任务"} rows={scheduled()} /> : null}
               {days().map(([label, rows]) => <ActivityGroup label={label} rows={rows} />)}
@@ -191,14 +190,14 @@ export function ProfileSheet(props: Props) {
           </Identity>
         </Scroll>
         <View class="absolute top-0 left-0 right-0 h-16" style={{ ...profileIn(), transformOrigin: "50% 52px", pointerEvents: "box-none" }}>
-          <View role="button" accessibilityLabel="关闭助手资料" onPress={props.onClose} style={feedback()} activeStyle={pressed()}
+          <Pressable role="button" accessibilityLabel="关闭助手资料" onPress={props.onClose}
             class="absolute left-4 top-3 size-12 items-center justify-center rounded-full bg-muted hover:bg-black/10 dark:bg-[#323335] dark:hover:bg-white/25">
             <Icon name="close" size={24} color={ink()} />
-          </View>
-          <View role="button" accessibilityLabel="设置" onPress={props.onSettings} style={feedback()} activeStyle={pressed()}
+          </Pressable>
+          <Pressable role="button" accessibilityLabel="设置" onPress={props.onSettings}
             class="absolute right-4 top-3 size-12 items-center justify-center rounded-full bg-muted hover:bg-black/10 dark:bg-[#323335] dark:hover:bg-white/25">
             <Icon name="settings" size={23} color={ink()} />
-          </View>
+          </Pressable>
         </View>
       </View>
     </View>

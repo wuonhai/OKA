@@ -3,8 +3,9 @@ import {
   type ListRef, type Signal, type ViewRef,
 } from "nsh";
 import type { OkaStore } from "../client/okaClient";
+import { Pressable } from "../design/controls";
 import { Icon, type IconName } from "../design/icons";
-import { enter, fadeRemoved, feedback, pressed } from "../design/motion";
+import { enter, fadeRemoved, feedback } from "../design/motion";
 import type { Artifact, ChatMessage } from "../protocol/types";
 import { ChatBlocks, copy } from "./ChatBlocks";
 import { ChatComposer, composerSession, type createComposerDrafts, messageSummary } from "./ChatComposer";
@@ -169,11 +170,11 @@ export function ChatView(props: {
       ) : null}
       <View class="items-center px-4 pt-2">
         {scrolledUp() ? (
-          <View role="button" accessibilityLabel="回到最新消息" onPress={() => toEnd()}
-            style={createMotion({ enter: popIn }).style} activeStyle={pressed()}
+          <Pressable role="button" accessibilityLabel="回到最新消息" onPress={() => toEnd()}
+            style={createMotion({ enter: popIn }).style}
             class="absolute bottom-full mb-1 size-9 items-center justify-center rounded-full border border-border bg-card shadow-sm hover:bg-muted">
             <Icon name="chevronDown" size={20} color={muted()} />
-          </View>
+          </Pressable>
         ) : null}
         {props.compact && store.toast() ? (
           <Text accessibilityLiveRegion="polite" class="mb-2 text-center text-[13px] leading-[18px] text-muted-foreground"
@@ -187,14 +188,14 @@ export function ChatView(props: {
                   <Text class="text-xs font-medium text-muted-foreground">排队指令 ({item.kind})</Text>
                   <Text class="text-sm text-foreground" style={{ numberOfLines: 2 }}>{item.text}</Text>
                 </View>
-                <View role="button" onPress={() => void store.promoteInbox(item.taskId, item.id, "steer")}
-                  style={feedback()} activeStyle={pressed()} class="rounded-full bg-muted px-2.5 py-1">
+                <Pressable role="button" onPress={() => void store.promoteInbox(item.taskId, item.id, "steer")}
+                  class="rounded-full bg-muted px-2.5 py-1">
                   <Text class="text-xs font-medium text-foreground">改为插队</Text>
-                </View>
-                <View role="button" onPress={() => void store.promoteInbox(item.taskId, item.id, "interrupt")}
-                  style={feedback()} activeStyle={pressed()} class="rounded-full bg-foreground px-2.5 py-1">
+                </Pressable>
+                <Pressable role="button" onPress={() => void store.promoteInbox(item.taskId, item.id, "interrupt")}
+                  class="rounded-full bg-foreground px-2.5 py-1">
                   <Text class="text-xs font-medium text-background">立即打断</Text>
-                </View>
+                </Pressable>
               </View>
             ))}
           </View>
@@ -276,23 +277,23 @@ function MessageRow(props: {
             <View class="absolute bottom-[-14px] left-0 w-full flex-row items-center justify-end pr-1"
               style={{ pointerEvents: "box-none", maxWidth: stackedFiles() ? 320 : undefined }}>
               {props.msg.reactions?.map((r) => (
-                <View role="button" onPress={() => react(r.emoji)} activeStyle={pressed()}
-                  style={feedback()} hoverStyle={{ scale: reduceMotion() ? 1 : 1.12 }}
+                <Pressable role="button" onPress={() => react(r.emoji)}
+                  hoverStyle={{ scale: reduceMotion() ? 1 : 1.12 }}
                   class="h-7 min-w-7 flex-row items-center justify-center gap-1 rounded-full border-2 border-background bg-[#e9eaeb] px-1 dark:bg-[#323435]">
                   <Text class="text-[14px]">{r.emoji}</Text>
                   {r.count > 1 ? <Text class="text-xs text-foreground">{String(r.count)}</Text> : null}
-                </View>
+                </Pressable>
               ))}
             </View>
             <View class="absolute top-0 bottom-0 flex-row items-center"
+              focusWithinStyle={{ opacity: 1 }}
               style={{
                 ...feedback(), ...(user() ? { left: props.compact ? -30 : -57 } : { right: props.compact ? -30 : -57 }),
                 opacity: hover() || menu() === props.msg.id ? 1 : 0,
               }}>
-              <View role="button" accessibilityLabel="消息操作" ref={(ref) => { anchor = ref; }}
+              <Pressable role="button" accessibilityLabel="消息操作" ref={(ref) => { anchor = ref; }}
                 onPress={() => menu() === props.msg.id ? close() : open()}
-                class="size-7 items-center justify-center rounded-full hover:bg-muted"
-                style={feedback()} activeStyle={pressed()}>
+                class="size-7 items-center justify-center rounded-full hover:bg-muted">
                 <Icon name="smile" size={15} color={muted()} strokeWidth={1.8} />
                 {menu() === props.msg.id ? (
                   <Overlay anchor={anchor} placement="top" align={user() ? "end" : "start"} offset={6}
@@ -301,12 +302,11 @@ function MessageRow(props: {
                     class="w-[252px] rounded-[20px] border border-border bg-card p-1.5 shadow-lg">
                     <View class="flex-row justify-between border-b border-border pb-1.5">
                       {REACTIONS.map((emoji) => (
-                        <View role="button" accessibilityLabel={`回应 ${emoji}`} onPress={() => react(emoji)}
-                          style={feedback()} hoverStyle={{ scale: reduceMotion() ? 1 : 1.28 }}
-                          activeStyle={pressed()}
+                        <Pressable role="button" accessibilityLabel={`回应 ${emoji}`} onPress={() => react(emoji)}
+                          hoverStyle={{ scale: reduceMotion() ? 1 : 1.28 }}
                           class="size-9 items-center justify-center rounded-full hover:bg-muted">
                           <Text class="text-xl">{emoji}</Text>
-                        </View>
+                        </Pressable>
                       ))}
                     </View>
                     <Action icon="quote" label="引用" onPress={() => { close(); props.onQuote(props.msg); }} />
@@ -322,12 +322,11 @@ function MessageRow(props: {
                     ) : null}
                   </Overlay>
                 ) : null}
-              </View>
-              {!props.compact ? <View role="button" accessibilityLabel="回复消息" onPress={() => props.onQuote(props.msg)}
-                class="size-7 items-center justify-center rounded-full hover:bg-muted"
-                style={feedback()} activeStyle={pressed()}>
+              </Pressable>
+              {!props.compact ? <Pressable role="button" accessibilityLabel="回复消息" onPress={() => props.onQuote(props.msg)}
+                class="size-7 items-center justify-center rounded-full hover:bg-muted">
                 <Icon name="undo" size={15} color={muted()} strokeWidth={1.8} />
-              </View> : null}
+              </Pressable> : null}
             </View>
           </View>
         </View>
@@ -338,10 +337,10 @@ function MessageRow(props: {
 
 function Action(props: { icon: IconName; label: string; onPress: () => void }) {
   return (
-    <View role="button" onPress={props.onPress} style={feedback()} activeStyle={pressed()}
+    <Pressable role="button" onPress={props.onPress}
       class="h-10 flex-row items-center gap-3 rounded-xl px-3 hover:bg-muted">
       <Icon name={props.icon} size={17} color={muted()} />
       <Text class="text-sm text-foreground">{props.label}</Text>
-    </View>
+    </Pressable>
   );
 }

@@ -7,8 +7,9 @@ import {
 import { Dialog, Input, Menu, MenuItem as DictationItem } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
 import { pickAvatarFile, PhotoError } from "../client/identity";
+import { Pressable } from "../design/controls";
 import { Icon, type IconName } from "../design/icons";
-import { enter, fadeRemoved, feedback, pressed, resizePanes } from "../design/motion";
+import { enter, fadeRemoved, feedback, focusRing, pressed, resizePanes } from "../design/motion";
 import type { ChatAttachmentRef, ChatMessage, ContextRef, DecisionCard } from "../protocol/types";
 import { sendButtonIn } from "./ChatMotion";
 
@@ -313,11 +314,11 @@ export function ChatComposer(props: {
       focusWithinStyle={props.compact ? undefined : { boxShadow: "0 2px 15px #00000012, 0 1px 4px #00000010" }}
       style={props.compact ? { marginBottom: keyboardFrame().height ? 10 : 0 } : { boxShadow: "0 2px 14px #0000000e, 0 1px 4px #0000000b" }}>
       {props.session.saved() ? (
-        <View role="button" accessibilityLabel="恢复原草稿" disabled={busy()} onPress={props.session.restore}
-          class="mx-3 mt-2 flex-row items-center gap-2 self-start rounded-full bg-muted px-3 py-1.5" activeStyle={pressed()}>
+        <Pressable role="button" accessibilityLabel="恢复原草稿" disabled={busy()} onPress={props.session.restore}
+          class="mx-3 mt-2 flex-row items-center gap-2 self-start rounded-full bg-muted px-3 py-1.5">
           <Icon name="undo" size={14} color={ink()} />
           <Text class="text-sm text-foreground">恢复原草稿</Text>
-        </View>
+        </Pressable>
       ) : null}
       {reply() ? (
         <View class="mx-3 mt-3 flex-row items-center gap-2 rounded-[17px] bg-muted px-3 py-2">
@@ -325,9 +326,9 @@ export function ChatComposer(props: {
           <Text class="flex-1 text-sm text-muted-foreground" style={{ numberOfLines: 1 }}>
             {messageSummary(reply()!, props.store.decisions())}
           </Text>
-          <View role="button" accessibilityLabel="取消引用" onPress={() => { resizePanes(); props.session.clearReply(); }} class="p-1">
+          <Pressable role="button" accessibilityLabel="取消引用" onPress={() => { resizePanes(); props.session.clearReply(); }} class="p-1">
             <Icon name="close" size={15} color={ink()} />
-          </View>
+          </Pressable>
         </View>
       ) : null}
       {contextRefs().length ? (
@@ -338,10 +339,10 @@ export function ChatComposer(props: {
               <Text class="max-w-[240px] text-xs font-medium text-foreground" style={{ numberOfLines: 1 }}>
                 {contextRefLabel(ref)}
               </Text>
-              <View role="button" accessibilityLabel={`移除上下文 ${ref.label || ref.id}`} disabled={busy()}
+              <Pressable role="button" accessibilityLabel={`移除上下文 ${ref.label || ref.id}`} disabled={busy()}
                 onPress={() => props.session.removeContextRef(index)} class="p-0.5">
                 <Icon name="close" size={12} color={ink()} />
-              </View>
+              </Pressable>
             </View>
           ))}
         </View>
@@ -359,13 +360,13 @@ export function ChatComposer(props: {
                 <Text class="max-w-full shrink text-center text-[11px] leading-[15px] text-muted-foreground"
                   style={{ numberOfLines: 1 }}>{file.name}</Text>
               ) : null}
-              <View role="button" accessibilityLabel={`移除 ${file.name}`} disabled={busy()}
+              <Pressable role="button" accessibilityLabel={`移除 ${file.name}`} disabled={busy()}
                 onPress={() => { resizeAttachments(); props.session.removeFile(index); }}
-                style={feedback()} activeStyle={pressed()} class="absolute right-0 top-0 size-10 items-center justify-center">
+                class="absolute right-0 top-0 size-10 items-center justify-center">
                 <View class="size-[22px] items-center justify-center rounded-full bg-card shadow-sm">
                   <Icon name="close" size={12} color={ink()} />
                 </View>
-              </View>
+              </Pressable>
             </View>
           ))}
         </Scroll>
@@ -373,28 +374,27 @@ export function ChatComposer(props: {
       {isReadOnly() ? (
         <View testID="readonly-legacy-composer" class="min-h-[52px] flex-row items-center justify-between gap-3 px-4 py-2.5">
           <Text class="flex-1 text-sm text-muted-foreground">本机旧存档为只读记录，无法继续发送消息</Text>
-          <View role="button" onPress={() => {
+          <Pressable role="button" onPress={() => {
             if (props.store.connected() && !props.store.bootstrap().isMock) void props.store.createServerThread();
             else props.store.selectThread("main");
-          }} style={feedback()} activeStyle={pressed()} class="rounded-full bg-muted px-3 py-1.5">
+          }} class="rounded-full bg-muted px-3 py-1.5">
             <Text class="text-xs font-medium text-foreground">
               {props.store.connected() && !props.store.bootstrap().isMock ? "新建云端旁聊" : "回到主聊天"}
             </Text>
-          </View>
+          </Pressable>
         </View>
       ) : (
         <View class={props.compact ? "min-h-12 flex-row items-end gap-2 px-2 py-1.5" :
             "min-h-[58px] flex-row items-end gap-1.5 pl-[10px] pr-[14px] py-[11px]"}>
-          <View role="button" ref={(ref) => { plus = ref; }} accessibilityLabel="添加附件"
+          <Pressable role="button" ref={(ref) => { plus = ref; }} accessibilityLabel="添加附件"
             accessibilityHint={props.compact ? "选择图片、视频或文件" : "点击选择文件，右键或长按查看更多操作"}
             tooltip={props.compact ? undefined : <Text class="rounded-lg bg-foreground px-3 py-1.5 text-xs text-background">选择文件 · 右键或长按查看更多</Text>}
             onPress={() => menu() ? close() : props.compact && !props.store.expectsProfilePhoto(draft()) ? menu.set("media") : void pick()} onLongPress={showExtras} onContextMenu={showExtras} disabled={busy()}
-            style={feedback()} activeStyle={pressed()}
             class="size-9 items-center justify-center rounded-full hover:bg-muted">
             <View style={{ ...feedback(), transform: menu() ? "rotate(45deg)" : "rotate(0deg)" }}>
               <Icon name="plus" size={20} color={ink()} strokeWidth={1.6} />
             </View>
-          </View>
+          </Pressable>
           <Input testID="composer" ref={setEditor} multiline submitBehavior="submit" returnKeyType="send"
             placeholder={placeholder()} accessibilityLabel={placeholder()} accessibilityHint="按回车发送，Shift 加回车换行"
             autoFocus={!props.compact && windowSize().width >= 860} value={draft()} onChange={(e) => draft.set(e.value)}
@@ -414,7 +414,7 @@ export function ChatComposer(props: {
               trigger={
                 <View accessibilityLabel="语音输入预览"
                   class="my-0.5 size-8 items-center justify-center rounded-full hover:bg-muted"
-                  style={{ ...feedback(), ...micMotion.style }} activeStyle={pressed()}>
+                  style={{ ...feedback(), ...micMotion.style }} activeStyle={pressed()} focusStyle={focusRing()}>
                   <Icon name="mic" color={ink()} size={props.compact ? 21 : 18} strokeWidth={1.65} />
                 </View>
               }>
@@ -428,21 +428,21 @@ export function ChatComposer(props: {
             </Menu>
           ) : null}
           {props.store.generating() && !hasDraft() ? (
-            <View role="button" accessibilityLabel="停止生成" onPress={() => void props.store.stopChat()}
-              style={enter("badge")} activeStyle={pressed()}
+            <Pressable role="button" accessibilityLabel="停止生成" onPress={() => void props.store.stopChat()}
+              style={enter("badge")}
               class={props.compact ? "my-0.5 size-8 items-center justify-center rounded-full bg-[#eae5de] dark:bg-[#261f14]" :
                 "my-0.5 size-8 items-center justify-center rounded-full bg-[#b7b2ab] active:opacity-75"}>
               <View class={props.compact ? "size-3.5 rounded-sm bg-foreground" : "size-3 rounded-sm bg-[#111112]"} />
-            </View>
+            </Pressable>
           ) : hasDraft() ? (
-            <View role="button" accessibilityLabel="发送" disabled={busy()} onPress={() => submit()}
+            <Pressable role="button" accessibilityLabel="发送" disabled={busy()} onPress={() => submit()}
               style={createMotion({ enter: props.compact ? {
                 duration: 135, easing: "easeOut", keyframes: { scale: [0.7, 1], opacity: [0, 1] },
-              } : sendButtonIn }).style} activeStyle={pressed()}
+              } : sendButtonIn }).style}
               class={props.compact ? "my-0.5 size-8 items-center justify-center rounded-full bg-[#eae5de] dark:bg-[#261f14] active:opacity-75 disabled:opacity-50" :
                 "my-0.5 size-8 items-center justify-center rounded-full bg-[#b7b2ab] active:opacity-75 disabled:opacity-50"}>
               <Icon name={busy() ? "dotsH" : "sendUp"} size={props.compact ? 22 : 18} color={props.compact ? ink() : "#111112"} strokeWidth={2.2} />
-            </View>
+            </Pressable>
           ) : null}
         </View>
       )}
@@ -495,11 +495,11 @@ function FileThumbnail(props: { file: File }) {
   cleanup(() => URL.revokeObjectURL(src));
   const preview = signal(false);
   return (
-    <View role="button" accessibilityLabel={`查看 ${file.name}`} class="absolute inset-0" style={feedback()} activeStyle={pressed()}
+    <Pressable role="button" accessibilityLabel={`查看 ${file.name}`} class="absolute inset-0"
       onPress={() => preview.set(true)}>
       <Image src={src} fadeDuration={0} class="size-full rounded-[14px]" style={{ objectFit: "cover" }} />
       {preview() ? <ImagePreview src={src} name={file.name} close={() => preview.set(false)} /> : null}
-    </View>
+    </Pressable>
   );
 }
 
@@ -519,18 +519,18 @@ function ImagePreview(props: { src: string; name: string; close: () => void }) {
       onCancel={props.close} style={enter("dialog")}>
       <View class="h-14 flex-row items-center gap-2 px-4">
         <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{props.name}</Text>
-        <View role="button" accessibilityLabel="缩小图片" onPress={() => magnify(zoom() - 0.5)} class="p-2">
+        <Pressable role="button" accessibilityLabel="缩小图片" onPress={() => magnify(zoom() - 0.5)} class="p-2">
           <Icon name="zoomOut" size={17} />
-        </View>
-        <View role="button" accessibilityLabel="重置图片缩放" onPress={() => magnify(1)} class="py-2">
+        </Pressable>
+        <Pressable role="button" accessibilityLabel="重置图片缩放" onPress={() => magnify(1)} class="py-2">
           <Text class="text-[13px] text-foreground">{Math.round(zoom() * 100)}%</Text>
-        </View>
-        <View role="button" accessibilityLabel="放大图片" onPress={() => magnify(zoom() + 0.5)} class="p-2">
+        </Pressable>
+        <Pressable role="button" accessibilityLabel="放大图片" onPress={() => magnify(zoom() + 0.5)} class="p-2">
           <Icon name="zoomIn" size={17} />
-        </View>
-        <View role="button" accessibilityLabel="关闭图片" onPress={props.close} class="p-2">
+        </Pressable>
+        <Pressable role="button" accessibilityLabel="关闭图片" onPress={props.close} class="p-2">
           <Icon name="close" size={18} />
-        </View>
+        </Pressable>
       </View>
       <Scroll ref={(ref) => { viewport = ref; }} class="flex-1" centerContent maximumZoomScale={5}
         onLayout={(e) => size.set(e.bounds.size)} onScroll={(e) => zoom.set(e.zoomScale)}>
@@ -553,10 +553,10 @@ function contextRefLabel(ref: ContextRef) {
 
 function MenuItem(props: { icon?: IconName; label: string; onPress: () => void }) {
   return (
-    <View role="button" onPress={props.onPress} style={feedback()} activeStyle={pressed()}
+    <Pressable role="button" onPress={props.onPress}
       class="h-10 flex-row items-center gap-3 rounded-xl px-3 hover:bg-muted">
       {props.icon ? <Icon name={props.icon} size={17} color={colorScheme() === "dark" ? "#fff" : "#111112"} /> : null}
       <Text class="text-[15px] font-medium text-foreground">{props.label}</Text>
-    </View>
+    </Pressable>
   );
 }

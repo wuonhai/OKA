@@ -1,9 +1,9 @@
 import { computed, reduceMotion, Scroll, Text, View, windowSize } from "nsh";
 import { Dialog, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { Goal } from "../client/goals";
-import { ink } from "../design/controls";
+import { ink, Pressable } from "../design/controls";
 import { Icon } from "../design/icons";
-import { enter, feedback, pressed } from "../design/motion";
+import { enter, feedback, focusRing, pressed } from "../design/motion";
 
 const popup = () => ({
   presentation: "popover" as const,
@@ -33,7 +33,7 @@ export function GoalMenu(props: {
 }) {
   return (
     <Menu {...popup()} trigger={
-      <View accessibilityLabel="管理目标" style={feedback()} activeStyle={pressed()}
+      <View accessibilityLabel="管理目标" style={feedback()} activeStyle={pressed()} focusStyle={focusRing()}
         class={props.phone
           ? "size-12 items-center justify-center rounded-full bg-black/5 hover:bg-black/10 dark:bg-[#343438] dark:hover:bg-white/25"
           : "size-9 items-center justify-center rounded-full bg-black/5 hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/20"}>
@@ -83,11 +83,11 @@ export function CompletedGoals(props: {
       class="m-auto w-[92%] max-w-[480px] gap-5 rounded-[32px] bg-background px-6 pt-4 pb-6 shadow-xl">
       <View class="-mr-2 h-7 flex-row items-center justify-between">
         <Text class="text-[18px] font-bold text-foreground">已完成的目标</Text>
-        <View role="button" accessibilityLabel="关闭已完成的目标" onPress={props.onClose}
-          style={feedback()} activeStyle={pressed()} hitSlop={5}
+        <Pressable role="button" accessibilityLabel="关闭已完成的目标" onPress={props.onClose}
+          hitSlop={5}
           class="size-7 items-center justify-center rounded-full bg-card shadow-sm hover:bg-muted">
           <Icon name="close" size={15} color={ink()} />
-        </View>
+        </Pressable>
       </View>
       <Scroll testID="completed-goals" class="shrink" contentClass="gap-4"
         style={{ maxHeight: Math.max(56, windowSize().height - 160) }}>
@@ -98,15 +98,15 @@ export function CompletedGoals(props: {
             </View>
             {entries.map((goal) => (
               <View class="h-11 flex-row items-center gap-4 rounded-xl pl-3 pr-2 hover:bg-muted" style={feedback()}>
-                <View role="checkbox" accessibilityState={{ checked: true }} accessibilityLabel={"重新追踪 " + goal.title}
-                  onPress={() => props.onRestore(goal)} hitSlop={8} style={feedback()} activeStyle={pressed()}
+                <Pressable role="checkbox" accessibilityState={{ checked: true }} accessibilityLabel={"重新追踪 " + goal.title}
+                  onPress={() => props.onRestore(goal)} hitSlop={8}
                   class="size-4 items-center justify-center rounded-[4px] bg-primary">
                   <Icon name="check" size={14} color="#ffffff" strokeWidth={2.5} />
-                </View>
+                </Pressable>
                 <Text class="flex-1 text-[16px] text-foreground" style={{ numberOfLines: 1 }}>{goal.title}</Text>
                 <Menu {...popup()} trigger={
                   <View accessibilityLabel={"管理已完成目标 " + goal.title}
-                    style={feedback()} activeStyle={pressed()}
+                    style={feedback()} activeStyle={pressed()} focusStyle={focusRing()}
                     class="size-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10">
                     <Icon name="dotsH" size={16} color={ink()} strokeWidth={2.5} />
                   </View>

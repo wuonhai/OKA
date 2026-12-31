@@ -18,7 +18,7 @@ import { createRailAnimation, RailGlyph } from "../design/RailGlyph";
 import { Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
 import { Icon, type IconName } from "../design/icons";
-import { ActionRow, Avatar, ink, RoundButton, secondary } from "../design/controls";
+import { ActionRow, Avatar, ink, Pressable, RoundButton, secondary } from "../design/controls";
 import { DynamicIsland } from "./DynamicIsland";
 
 export type Page = "chat" | "goals" | "library" | "schedules";
@@ -29,7 +29,7 @@ export const destinations: { id: Page | "search"; label: string; icon: IconName 
   { id: "library", label: "资源库", icon: "library" },
 ];
 
-import { enter, fadeRemoved, feedback, pressed, resizePanes } from "../design/motion";
+import { enter, fadeRemoved, feedback, focusRing, pressed, resizePanes } from "../design/motion";
 import type { ChatThread } from "../protocol/types";
 import { messageSummary } from "./ChatComposer";
 
@@ -65,7 +65,7 @@ function RailButton(props: {
   };
   const size = () => props.compact ? 38 : 44;
   return (
-    <View
+    <Pressable
       ref={(r) => { anchor = r; }}
       role="button"
       accessibilityLabel={props.label}
@@ -74,8 +74,7 @@ function RailButton(props: {
       onMouseLeave={leave}
       onPress={() => { cancel(); props.onPress(); }}
       class="items-center justify-center rounded-full"
-      style={{ width: size(), height: size(), ...feedback() }}
-      activeStyle={pressed()}
+      style={{ width: size(), height: size() }}
     >
       <View
         class={over() ? "absolute inset-0 rounded-full bg-[#f2f3f5] dark:bg-[#3b3b40]" :
@@ -96,7 +95,7 @@ function RailButton(props: {
           ) : null}
         </Overlay>
       ) : null}
-    </View>
+    </Pressable>
   );
 }
 
@@ -107,10 +106,9 @@ export function Rail(props: RailProps) {
     <View class="z-10 w-[80px] items-center border-r border-border bg-background">
       <View class="absolute top-3" style={props.avatarStyle}>
         {!props.chatVisible ? (
-          <View role="button" accessibilityLabel="返回聊天" onPress={() => props.navigate("chat")}
-            style={feedback()} activeStyle={pressed()}>
+          <Pressable role="button" accessibilityLabel="返回聊天" onPress={() => props.navigate("chat")} class="rounded-full">
             <Avatar size={small() ? 36 : 48} />
-          </View>
+          </Pressable>
         ) : null}
       </View>
       <View class="flex-1 w-full justify-center" style={{ ...reveal, marginVertical: small() ? 54 : 68 }}>
@@ -219,11 +217,10 @@ export function ThreadRow(props: ThreadProps & { thread: ChatThread }) {
       onMouseLeave={() => over.set(false)}
       onContextMenu={(e) => menu.set(e.pagePosition)}
     >
-      <View
-        class="flex-1 flex-row items-center gap-1.5 h-9"
+      <Pressable
+        class="flex-1 flex-row items-center gap-1.5 h-9 rounded-lg"
         role="button"
         accessibilityLabel={thread().title}
-        activeStyle={pressed()}
         onLongPress={open}
         onPress={() => props.select(thread().id)}
       >
@@ -232,11 +229,12 @@ export function ThreadRow(props: ThreadProps & { thread: ChatThread }) {
           {thread().title}
         </Text>
         {over() ? <Text class="text-xs text-muted-foreground">{threadDate(thread().updatedAt)}</Text> : null}
-      </View>
+      </Pressable>
       <View
         ref={(r) => {
           anchor = r;
         }}
+        focusWithinStyle={{ opacity: 1 }}
         style={{ ...feedback(), opacity: visible() ? 1 : 0 }}
       >
         <RoundButton label={"管理旁聊 " + thread().title} icon="dotsH" glyph={16} size={32} onPress={open} />
@@ -378,6 +376,8 @@ export function Threads(props: ThreadProps) {
       <View class="h-9 flex-row items-center gap-1">
         <View
           style={feedback()}
+          focusable={false}
+          focusWithinStyle={focusRing()}
           onPress={() => input?.focus()}
           class={
             focused()
@@ -456,12 +456,10 @@ export function Threads(props: ThreadProps) {
       {query().trim() ? (
         <Scroll class="flex-1">
           {matches().map((row) => (
-            <View
+            <Pressable
               role="button"
               accessibilityLabel={row.detail ? "定位消息 " + row.detail : "打开聊天 " + row.thread.title}
               onPress={() => openMatch(row)}
-              style={feedback()}
-              activeStyle={pressed()}
               class="gap-1 rounded-xl px-3 py-2 hover:bg-muted"
             >
               <Text class="text-sm text-foreground" style={{ numberOfLines: 1 }}>
@@ -472,7 +470,7 @@ export function Threads(props: ThreadProps) {
                   {row.detail}
                 </Text>
               ) : null}
-            </View>
+            </Pressable>
           ))}
           {!matches().length ? (
             <Text class="px-2 py-4 text-center text-sm text-muted-foreground">没有找到匹配的聊天</Text>
@@ -574,16 +572,16 @@ export function SidebarAccountBadge(props: { store: OkaStore; onOpenModels?: () 
         </Text>
         {isAccount() ? (
           !props.store.isEmbedSession() ? (
-            <View role="button" accessibilityLabel="退出登录" onPress={() => void props.store.logout()}
-              style={feedback()} activeStyle={pressed()} class="rounded-full bg-muted px-2.5 py-1">
+            <Pressable role="button" accessibilityLabel="退出登录" onPress={() => void props.store.logout()}
+              class="rounded-full bg-muted px-2.5 py-1">
               <Text class="text-[11px] font-medium text-foreground">退出登录</Text>
-            </View>
+            </Pressable>
           ) : null
         ) : (
-          <View role="button" accessibilityLabel="登录账号" onPress={() => props.store.openAuthGate()}
-            style={feedback()} activeStyle={pressed()} class="rounded-full bg-muted px-2.5 py-1">
+          <Pressable role="button" accessibilityLabel="登录账号" onPress={() => props.store.openAuthGate()}
+            class="rounded-full bg-muted px-2.5 py-1">
             <Text class="text-[11px] font-medium text-foreground">登录账号</Text>
-          </View>
+          </Pressable>
         )}
       </View>
       {isAccount() ? (
@@ -713,18 +711,17 @@ export function ChatHeader(props: {
         onOpenModels={props.onOpenModels}
       />
       {props.showMenu ? (
-        <View
+        <Pressable
           role="button"
           accessibilityLabel="聊天列表"
           onPress={props.onMenu}
-          style={{ ...feedback(), zIndex: 15 }}
-          activeStyle={pressed()}
+          style={{ zIndex: 15 }}
           class={props.compact ? "absolute top-3 left-4 size-12 items-center justify-center rounded-full bg-[#ededee] dark:bg-[#323436]" :
             "absolute top-3 left-3 h-9 flex-row items-center gap-2 rounded-full bg-card px-3 shadow-sm hover:bg-muted"}
         >
           <Icon name="menu" size={props.compact ? 20 : 19} color={props.compact ? ink() : secondary()} />
           {!props.compact ? <Text class="text-[15px] font-medium text-foreground">聊天</Text> : null}
-        </View>
+        </Pressable>
       ) : null}
     </View>
   );

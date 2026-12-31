@@ -4,9 +4,9 @@ import {
 } from "nsh";
 import { Input, Menu, MenuItem, Switch } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
-import { ink, Pill, RoundButton, secondary } from "../design/controls";
+import { ink, Pill, Pressable, RoundButton, secondary } from "../design/controls";
 import { Icon, type IconName, QrMatrixGraphic } from "../design/icons";
-import { enter, feedback, pressed } from "../design/motion";
+import { enter, feedback, focusRing, pressed } from "../design/motion";
 import type { AccountQuotaView, AccountRole, AccountView, ThinkingLevelConfig, WebSearchMode } from "../protocol/types";
 
 const sections = [
@@ -138,7 +138,7 @@ function Options<T extends string>(props: {
         popupStartingClass={reduceMotion() ? "" : "opacity-0 scale-95 -translate-y-1"}
         popupEndingClass={reduceMotion() ? "" : "opacity-0 scale-95 -translate-y-1"}
         trigger={
-          <View accessibilityLabel={"选择" + props.label} style={feedback()} activeStyle={pressed()}
+          <View accessibilityLabel={"选择" + props.label} style={feedback()} activeStyle={pressed()} focusStyle={focusRing()}
             class="h-8 flex-row items-center gap-2 rounded-full bg-card px-3 hover:opacity-75">
             <Text class="text-sm text-foreground">{props.choices.find(([id]) => id === props.value)?.[1] ?? props.value}</Text>
             <Icon name="chevronDown" size={15} color={secondary()} />
@@ -240,35 +240,32 @@ function General(props: PaneProps & { onProfile?: () => void; onClose: () => voi
         </View>
       ) : null}
       {props.onProfile ? (
-        <View role="button" accessibilityLabel="助手资料" onPress={props.onProfile}
-          class="h-14 flex-row items-center gap-3 rounded-2xl bg-[#ededee] px-6 hover:opacity-80 dark:bg-muted"
-          style={feedback()} activeStyle={pressed()}>
+        <Pressable role="button" accessibilityLabel="助手资料" onPress={props.onProfile}
+          class="h-14 flex-row items-center gap-3 rounded-2xl bg-[#ededee] px-6 hover:opacity-80 dark:bg-muted">
           <Icon name="chat" size={19} color={ink()} />
           <Text class="flex-1 text-sm text-foreground">助手资料</Text>
           <Icon name="chevronRight" size={15} color={secondary()} />
-        </View>
+        </Pressable>
       ) : null}
-      <View role="button" accessibilityLabel="查看浏览器插件" onPress={() => props.show("browser")}
-        class="h-[60px] flex-row items-center gap-3.5 rounded-2xl bg-[#ededee] px-6 hover:opacity-80 dark:bg-muted"
-        style={feedback()} activeStyle={pressed()}>
+      <Pressable role="button" accessibilityLabel="查看浏览器插件" onPress={() => props.show("browser")}
+        class="h-[60px] flex-row items-center gap-3.5 rounded-2xl bg-[#ededee] px-6 hover:opacity-80 dark:bg-muted">
         <Icon name="globe" size={19} color={ink()} />
         <Text class="flex-1 text-sm text-foreground">oka 浏览器插件</Text>
         <Icon name="external" size={13} color={secondary()} />
-      </View>
-      <View role="button" accessibilityLabel="查看设备" onPress={() => props.show("remote")}
-        class="h-[66px] flex-row items-center gap-3 rounded-2xl bg-[#ededee] px-6 hover:opacity-80 dark:bg-muted"
-        style={feedback()} activeStyle={pressed()}>
+      </Pressable>
+      <Pressable role="button" accessibilityLabel="查看设备" onPress={() => props.show("remote")}
+        class="h-[66px] flex-row items-center gap-3 rounded-2xl bg-[#ededee] px-6 hover:opacity-80 dark:bg-muted">
         <Icon name="connect" size={19} color={secondary()} />
         <View class="flex-1">
           <Text class="text-sm leading-5 text-foreground">oka 设备</Text>
           <Text class="text-xs leading-[18px] text-muted-foreground">设备配对、在线状态</Text>
         </View>
         <Icon name="external" size={13} color={secondary()} />
-      </View>
+      </Pressable>
       <View class="gap-2">
         <Text class="text-sm font-semibold leading-[18px] text-muted-foreground">使用情况</Text>
-        <View role="button" accessibilityLabel="查看用量" class="rounded-2xl bg-[#ededee] px-[18px] pt-[18px] dark:bg-muted"
-          onPress={() => props.show("usage")} style={feedback()} activeStyle={pressed()}>
+        <Pressable role="button" accessibilityLabel="查看用量" class="rounded-2xl bg-[#ededee] px-[18px] pt-[18px] dark:bg-muted"
+          onPress={() => props.show("usage")}>
           <UsageMeter label="输入缓存命中率" ratio={cached()}
             caption={"已缓存 " + usage().totalCacheReadTokens + " 个词元"} />
           <View class="h-6" />
@@ -277,13 +274,13 @@ function General(props: PaneProps & { onProfile?: () => void; onClose: () => voi
           <View class="mt-4 h-[48px] justify-center border-t border-border">
             <Text class="text-sm font-medium text-[#0564c9] dark:text-[#73aeff]">查看用量与账单</Text>
           </View>
-        </View>
+        </Pressable>
       </View>
-      <View role="button" onPress={() => props.show("language")} style={feedback()} activeStyle={pressed()}
+      <Pressable role="button" onPress={() => props.show("language")}
         class="h-14 flex-row items-center justify-between rounded-2xl bg-[#ededee] px-[18px] hover:opacity-80 dark:bg-muted">
         <Text class="text-sm font-medium text-foreground">语言</Text>
         <Icon name="chevronRight" size={15} color={secondary()} />
-      </View>
+      </Pressable>
       <View class="gap-2">
         <Text class="text-sm font-semibold leading-[18px] text-muted-foreground">外观</Text>
         <Group>
@@ -503,18 +500,16 @@ function ModelsCenter(props: PaneProps) {
                 : "配置供应商密钥并设置默认主模型"}
             </Text>
           </View>
-          <View
+          <Pressable
             role="button"
             testID="open-byok-modal"
             accessibilityLabel="添加模型供应商"
             onPress={() => store.openByokModal(null)}
-            style={feedback()}
-            activeStyle={pressed()}
             class="h-9 flex-row items-center gap-1.5 rounded-full bg-primary px-3.5 hover:opacity-90"
           >
             <Icon name="plus" size={16} color="#ffffff" />
             <Text class="text-sm font-semibold text-white">添加 / 配置模型</Text>
-          </View>
+          </Pressable>
         </View>
       )}
 
@@ -568,15 +563,13 @@ function ModelsCenter(props: PaneProps) {
           <Text class="px-1 text-xs font-medium text-muted-foreground">快速切换当前模型</Text>
           <View class="flex-row flex-wrap gap-2">
             {store.allSelectableModels().map((item) => (
-              <View
+              <Pressable
                 role="button"
                 accessibilityLabel={`切换主模型为 ${item.modelId}`}
                 accessibilityState={{ selected: item.isPrimary }}
                 onPress={() => {
                   if (!item.isPrimary) void setPrimary(item.providerId, item.modelId);
                 }}
-                style={feedback()}
-                activeStyle={pressed()}
                 class={
                   item.isPrimary
                     ? "flex-row items-center gap-1.5 rounded-full bg-foreground px-3 py-1.5"
@@ -587,7 +580,7 @@ function ModelsCenter(props: PaneProps) {
                   {item.label || item.modelId}
                 </Text>
                 {item.isPrimary ? <Icon name="check" size={13} color="#ffffff" /> : null}
-              </View>
+              </Pressable>
             ))}
           </View>
         </View>
@@ -618,14 +611,14 @@ function ModelsCenter(props: PaneProps) {
                   <Pill label="编辑" onPress={() => store.openByokModal(provider)} />
                 ) : null}
                 {provider.id !== "faux" && canManageModels() ? (
-                  <View
+                  <Pressable
                     role="button"
                     accessibilityLabel={"删除供应商 " + provider.name}
                     onPress={() => void store.deleteProvider(provider.id)}
                     class="h-8 justify-center rounded-full px-2.5 hover:bg-destructive/15"
                   >
                     <Text class="text-xs font-medium text-destructive">删除</Text>
-                  </View>
+                  </Pressable>
                 ) : null}
               </View>
             ) : null}
@@ -773,7 +766,7 @@ function AdminUsers(props: PaneProps) {
         </View>
         <View class="flex-row items-center gap-2">
           <RoundButton icon="refresh" label="刷新账号列表" onPress={() => void store.fetchAdminUsers()} />
-          <View
+          <Pressable
             role="button"
             testID="admin-create-user-btn"
             accessibilityLabel="新建账号"
@@ -781,13 +774,11 @@ function AdminUsers(props: PaneProps) {
               formError.set(null);
               creating.update((v) => !v);
             }}
-            style={feedback()}
-            activeStyle={pressed()}
             class="h-9 flex-row items-center gap-1.5 rounded-full bg-primary px-3.5 hover:opacity-90"
           >
             <Icon name={creating() ? "close" : "plus"} size={15} color="#ffffff" />
             <Text class="text-sm font-semibold text-white">{creating() ? "取消" : "新建账号"}</Text>
-          </View>
+          </Pressable>
         </View>
       </View>
 
@@ -816,7 +807,7 @@ function AdminUsers(props: PaneProps) {
             {canPickAdmin() ? (
               <View class="flex-row gap-2">
                 {(["user", "admin"] as const).map((r) => (
-                  <View
+                  <Pressable
                     role="button"
                     testID={"admin-role-opt-" + r}
                     accessibilityLabel={r === "admin" ? "角色 管理员" : "角色 普通用户"}
@@ -830,7 +821,7 @@ function AdminUsers(props: PaneProps) {
                     <Text class={newRole() === r ? "text-xs font-semibold text-background" : "text-xs text-foreground"}>
                       {r === "admin" ? "管理员 (admin)" : "普通用户 (user)"}
                     </Text>
-                  </View>
+                  </Pressable>
                 ))}
               </View>
             ) : (
@@ -840,7 +831,7 @@ function AdminUsers(props: PaneProps) {
             )}
           </View>
           <View class="flex-row items-center justify-between gap-3">
-            <View
+            <Pressable
               role="checkbox"
               testID="admin-new-unlimited"
               accessibilityLabel="无限额度"
@@ -858,7 +849,7 @@ function AdminUsers(props: PaneProps) {
                 {newUnlimited() ? <Icon name="check" size={12} color="#ffffff" /> : null}
               </View>
               <Text class="text-sm text-foreground">无限额度</Text>
-            </View>
+            </Pressable>
             {!newUnlimited() ? (
               <Input
                 testID="admin-new-quota-limit"
@@ -881,7 +872,7 @@ function AdminUsers(props: PaneProps) {
             {"调整额度 · " + editingQuotaFor()!.username}
           </Text>
           <View class="flex-row items-center justify-between gap-3">
-            <View
+            <Pressable
               role="checkbox"
               accessibilityLabel="设为无限额度"
               accessibilityState={{ checked: quotaUnlimited() }}
@@ -898,7 +889,7 @@ function AdminUsers(props: PaneProps) {
                 {quotaUnlimited() ? <Icon name="check" size={12} color="#ffffff" /> : null}
               </View>
               <Text class="text-sm text-foreground">无限额度</Text>
-            </View>
+            </Pressable>
             {!quotaUnlimited() ? (
               <Input
                 testID="admin-edit-quota-limit"
@@ -1001,14 +992,14 @@ function AdminUsers(props: PaneProps) {
                           <Pill label="取消" onPress={() => deletingId.set(null)} />
                         </View>
                       ) : (
-                        <View
+                        <Pressable
                           role="button"
                           accessibilityLabel={"删除账号 " + u.username}
                           onPress={() => deletingId.set(u.id)}
                           class="h-8 justify-center rounded-full px-2.5 hover:bg-destructive/15"
                         >
                           <Text class="text-xs font-medium text-destructive">删除</Text>
-                        </View>
+                        </Pressable>
                       )}
                     </View>
                   ) : null}
@@ -1073,20 +1064,20 @@ function Memory(props: PaneProps) {
     <View class="gap-6">
       <Group>
         <Row label="长期记忆" detail="查看或编辑助手保留的偏好和工作规则。">
-          <View role="button" onPress={() => void reflect()} style={feedback()} activeStyle={pressed()} class="rounded-full bg-card px-3 py-2 hover:opacity-75">
+          <Pressable role="button" onPress={() => void reflect()} class="rounded-full bg-card px-3 py-2 hover:opacity-75">
             <Text class="text-sm text-foreground">立即反思</Text>
-          </View>
+          </Pressable>
         </Row>
       </Group>
       <View class="gap-3">
         <View class="flex-row flex-wrap gap-2">
           {store.memoryDocs().map((doc) => (
-            <View role="button" accessibilityLabel={doc.path} onPress={() => void load(doc.path)} style={feedback()} activeStyle={pressed()}
+            <Pressable role="button" accessibilityLabel={doc.path} onPress={() => void load(doc.path)}
               class={path() === doc.path ? "rounded-full bg-foreground px-3 py-2" : "rounded-full bg-muted px-3 py-2 hover:opacity-75"}>
               <Text class={path() === doc.path ? "text-xs font-medium text-background" : "text-xs text-foreground"}>
                 {doc.path + " · v" + doc.revision}
               </Text>
-            </View>
+            </Pressable>
           ))}
         </View>
         <Input multiline accessibilityLabel="记忆内容" testID="memory-content"
@@ -1138,9 +1129,9 @@ function Devices(props: PaneProps) {
             <View class="min-w-[172px] flex-1 gap-1.5">
               <Text class="text-sm font-medium text-foreground">{"手动配对码：" + store.pairing()!.manualCode}</Text>
               <Text class="text-[13px] text-muted-foreground">{seconds() + " 秒后失效"}</Text>
-              <View role="button" onPress={copy} class="self-start py-1">
+              <Pressable role="button" onPress={copy} class="self-start py-1">
                 <Text class="text-sm text-[#0564c9] dark:text-[#73aeff]">复制配对码</Text>
-              </View>
+              </Pressable>
             </View>
           </View>
         ) : <Text class="text-sm text-muted-foreground">配对码已失效，请重新生成。</Text> : null}
@@ -1248,21 +1239,20 @@ export function SettingsView(props: SettingsProps) {
           </View>
           <Scroll testID="settings-nav" class="flex-1" contentClass="gap-1 px-4 pb-2">
             {visibleSections().map(([id, label, icon]) => (
-              <View role="button" accessibilityLabel={label} onPress={() => show(id)}
-                style={feedback()} activeStyle={pressed()}
+              <Pressable role="button" accessibilityLabel={label} onPress={() => show(id)}
                 class={id === section() || (id === "appearance" && section() === "language")
                   ? "h-8 flex-row items-center gap-3 rounded-xl bg-[#ededee] px-2.5 dark:bg-muted"
                   : "h-8 flex-row items-center gap-3 rounded-xl px-2.5 hover:bg-muted"}>
                 <Icon name={icon} size={16} color={ink()} />
                 <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{label}</Text>
-              </View>
+              </Pressable>
             ))}
           </Scroll>
-          <View role="button" accessibilityLabel="退出设置" onPress={props.onClose} style={feedback()} activeStyle={pressed()}
+          <Pressable role="button" accessibilityLabel="退出设置" onPress={props.onClose}
             class="mx-4 mb-4 h-8 flex-row items-center gap-3 rounded-xl px-2.5 hover:bg-muted">
             <Icon name="external" size={16} color={ink()} />
             <Text class="text-sm text-foreground">退出</Text>
-          </View>
+          </Pressable>
         </View>
       ) : null}
       {wide() || !navOpen() ? (
@@ -1307,11 +1297,11 @@ export function SettingsView(props: SettingsProps) {
                   <Value label="语音转写" value={supported(store.bootstrap().capabilities.speechTranscribeReady)} />
                 </Group>
                 <Group>
-                  <View role="button" onPress={() => show("sandbox")}>
+                  <Pressable role="button" onPress={() => show("sandbox")}>
                     <Row label="沙箱与快照" detail="管理联网和文件写入权限。">
                       <Icon name="chevronRight" size={18} color={secondary()} />
                     </Row>
-                  </View>
+                  </Pressable>
                 </Group>
               </View>
             ) : null}
