@@ -605,6 +605,7 @@ export function DynamicIsland(props: DynamicIslandProps) {
     >
       {expanded() ? (
         <View
+          role="button"
           accessibilityLabel="收起灵动岛"
           onPress={collapse}
           class="absolute inset-x-0 top-0 z-20"
