@@ -77,7 +77,7 @@ export function CompletedGoals(props: {
     return [...groups.entries()];
   });
   return (
-    <Dialog onCancel={props.onClose} closeOnEscape closeOnBackdropPress
+    <Dialog accessibilityLabel="已完成的目标" onCancel={props.onClose} closeOnEscape closeOnBackdropPress
       animation="none" style={enter("goalDialog")} backdropStyle={enter("goalBackdrop")}
       backdropClass="bg-black/10 dark:bg-black/45"
       class="m-auto w-[92%] max-w-[480px] gap-5 rounded-[32px] bg-background px-6 pt-4 pb-6 shadow-xl">

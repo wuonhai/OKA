@@ -182,7 +182,7 @@ export function Goals(props: DiscoverProps & HeaderProps) {
           onDelete={(goal) => deleting.set(goal)} />
       ) : null}
       {deleting() ? (
-        <Dialog animation="none" style={enter("goalDialog")} backdropStyle={enter("goalBackdrop")}
+        <Dialog accessibilityLabel="删除目标" role="alertdialog" animation="none" style={enter("goalDialog")} backdropStyle={enter("goalBackdrop")}
           onCancel={close}
           closeOnBackdropPress={!busy()} closeOnEscape={!busy()}
           backdropClass="bg-black/10 dark:bg-black/45"

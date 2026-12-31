@@ -1,7 +1,7 @@
 import { cleanup, computed, effect, keymap, keyboardFrame, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Input } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
-import { ink, RoundButton, secondary } from "../design/controls";
+import { ink, ModalSheet, RoundButton, secondary } from "../design/controls";
 import { Icon, type IconName } from "../design/icons";
 import { enter, feedback, pressed } from "../design/motion";
 import type { Artifact, SearchHit } from "../protocol/types";
@@ -152,58 +152,64 @@ export function Search(props: {
   const rows = () => Math.max(2, Math.min(8, Math.floor((availableHeight() - 200) / 48)));
   const shift = (offset: number) =>
     cursor.set(Math.max(0, Math.min(matches().length - 1, cursor() + offset)));
-  cleanup(keymap.bind("escape", props.close, { overFocused: true, when: "always" }));
   cleanup(keymap.bind("down", () => shift(1), { overFocused: true }));
   cleanup(keymap.bind("up", () => shift(-1), { overFocused: true }));
   const start = () => Math.max(0, cursor() - rows() + 1);
   return (
-    <View
-      class="absolute inset-0 items-center px-3"
+    <ModalSheet
+      accessibilityLabel="搜索"
+      onCancel={props.close}
+      animation="none"
+      backdropClass="bg-black/10"
+      backdropStyle={enter("searchScrim")}
+      class="mx-auto w-[94%] max-w-[512px] rounded-[26px] bg-background p-3 shadow-2xl"
       style={{
-        paddingTop: Math.max(
+        ...enter("search"),
+        marginTop: Math.max(
           24,
           Math.min(availableHeight() * 0.25, availableHeight() - rows() * 48 - 135),
         ),
       }}
     >
-      <View class="absolute inset-0 bg-black/10" style={enter("searchScrim")} onPress={props.close} />
-      <View
-        role="button"
-        accessibilityLabel="关闭搜索"
-        class="absolute top-0 left-0 right-0 h-6"
-        onPress={props.close}
-      />
-      <View class="w-full max-w-[512px] rounded-[26px] bg-background p-3 shadow-2xl" style={enter("search")}>
-        <View class="h-[52px] flex-row items-center gap-3 border-b border-border px-4 pb-2">
-          <Icon name="search" size={17} color={secondary()} />
-          <View class="flex-1">
-            <Input
-              autoFocus
-              testID="search"
-              placeholder="搜索"
-              class="h-10 text-base text-foreground"
-              value={query()}
-              onChange={(e) => {
-                query.set(e.value);
-                cursor.set(0);
-              }}
-              onSubmit={() => run(matches()[cursor()])}
-            />
-          </View>
-          {query() ? (
-            <RoundButton
-              label="清除搜索内容"
-              icon="close"
-              size={24}
-              glyph={13}
-              filled
-              onPress={() => {
-                query.set("");
-                cursor.set(0);
-              }}
-            />
-          ) : null}
+      <View class="h-[52px] flex-row items-center gap-3 border-b border-border px-4 pb-2">
+        <Icon name="search" size={17} color={secondary()} />
+        <View class="flex-1">
+          <Input
+            autoFocus
+            testID="search"
+            placeholder="搜索"
+            class="h-10 text-base text-foreground"
+            value={query()}
+            onChange={(e) => {
+              query.set(e.value);
+              cursor.set(0);
+            }}
+            onSubmit={() => run(matches()[cursor()])}
+          />
         </View>
+        {query() ? (
+          <RoundButton
+            label="清除搜索内容"
+            icon="close"
+            size={24}
+            glyph={13}
+            filled
+            onPress={() => {
+              query.set("");
+              cursor.set(0);
+            }}
+          />
+        ) : (
+          <RoundButton
+            label="关闭搜索"
+            icon="close"
+            size={24}
+            glyph={13}
+            muted
+            onPress={props.close}
+          />
+        )}
+      </View>
         <Text class="h-[35px] px-2 pt-3 pb-1 text-[13px] text-muted-foreground">
           {query().trim() ? "搜索结果" : "最近访问"}
         </Text>
@@ -245,7 +251,6 @@ export function Search(props: {
               </View>
             ))}
         </Scroll>
-      </View>
-    </View>
+    </ModalSheet>
   );
 }
