@@ -1,11 +1,25 @@
-import { colorScheme, Image, reduceMotion, Text, View } from "nsh";
+import { colorScheme, Image, reduceMotion, split, Text, View, type ViewProps } from "nsh";
 import { avatarSource } from "../client/identity";
 import { Icon, type IconName } from "./icons";
-import { feedback, pressed } from "./motion";
+import { feedback, focusRing, pressed } from "./motion";
 import defaultAvatar from "../assets/avatar.png";
 
 export const ink = () => (colorScheme() === "dark" ? "#ffffff" : "#111112");
 export const secondary = () => (colorScheme() === "dark" ? "#aeaeb3" : "#656568");
+
+export function Pressable(props: ViewProps) {
+  const [local, rest] = split(props, ["children", "style", "activeStyle", "focusStyle"]);
+  return (
+    <View
+      {...rest}
+      style={[feedback(), local.style]}
+      activeStyle={local.activeStyle === undefined ? pressed() : local.activeStyle}
+      focusStyle={[focusRing(), local.focusStyle]}
+    >
+      {local.children}
+    </View>
+  );
+}
 
 export function Avatar(props: { size: number; preview?: string; onPreviewError?: () => void }) {
   const source = () => props.preview || avatarSource();
@@ -52,6 +66,7 @@ export function RoundButton(props: {
             : "items-center justify-center rounded-full hover:bg-muted active:opacity-60"
       }
       activeStyle={pressed()}
+      focusStyle={focusRing()}
       style={{ ...feedback(), width: props.size ?? 36, height: props.size ?? 36 }}
     >
       <Icon name={props.icon} color={props.muted ? secondary() : ink()} size={props.glyph ?? 18} />
@@ -74,6 +89,7 @@ export function ActionRow(props: {
       accessibilityLabel={props.label}
       style={feedback()}
       activeStyle={pressed()}
+      focusStyle={focusRing()}
       class={
         props.active
           ? "h-9 flex-row items-center gap-2.5 rounded-xl bg-[#f3f4f5] dark:bg-muted px-3"
@@ -106,6 +122,7 @@ export function Pill(props: {
       onPress={props.onPress}
       style={{ ...feedback(), height: props.large ? 44 : 36 }}
       activeStyle={pressed()}
+      focusStyle={focusRing()}
       class={
         props.primary
           ? "flex-row items-center justify-center gap-1.5 rounded-full bg-primary px-3.5 hover:opacity-85"

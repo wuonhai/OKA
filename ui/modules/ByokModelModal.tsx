@@ -1,9 +1,9 @@
 import { cleanup, computed, keymap, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Input } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
-import { ink, RoundButton } from "../design/controls";
+import { ink, Pressable, RoundButton } from "../design/controls";
 import { Icon } from "../design/icons";
-import { enter, feedback, pressed } from "../design/motion";
+import { enter, focusRing } from "../design/motion";
 import type { ModelOption, ModelProviderConfig } from "../protocol/types";
 
 const PROTOCOLS = [
@@ -360,7 +360,7 @@ export function ByokModelModal(props: {
 
   return (
     <View testID="byok-modal" class="absolute inset-0 z-40 items-center justify-center px-3">
-      <View class="absolute inset-0 bg-black/25" style={enter("scrim")} onPress={busy() ? undefined : props.onClose} />
+      <View class="absolute inset-0 bg-black/25" style={enter("scrim")} onPress={busy() ? undefined : props.onClose} focusStyle={focusRing({ inset: true })} />
       <View
         style={{ ...enter("dialog"), maxHeight: windowSize().height - 32 }}
         class="w-full max-w-[520px] gap-4 rounded-[28px] border border-border bg-background p-6 shadow-2xl"
@@ -382,14 +382,12 @@ export function ByokModelModal(props: {
             <Text class="px-1 text-xs font-medium text-muted-foreground">协议类型</Text>
             <View class="flex-row flex-wrap gap-2">
               {PROTOCOLS.map(([id, label]) => (
-                <View
+                <Pressable
                   role="button"
                   testID={"byok-protocol-" + id}
                   accessibilityLabel={label}
                   accessibilityState={{ selected: api() === id }}
                   onPress={() => selectProtocol(id)}
-                  style={feedback()}
-                  activeStyle={pressed()}
                   class={
                     api() === id
                       ? "rounded-full bg-foreground px-3.5 py-2"
@@ -399,7 +397,7 @@ export function ByokModelModal(props: {
                   <Text class={api() === id ? "text-xs font-semibold text-background" : "text-xs text-foreground"}>
                     {label}
                   </Text>
-                </View>
+                </Pressable>
               ))}
             </View>
           </View>
@@ -454,21 +452,19 @@ export function ByokModelModal(props: {
           <View class="gap-2">
             <View class="flex-row items-center justify-between gap-2 px-1">
               <Text class="text-xs font-medium text-muted-foreground">模型列表（可多选并设主模型）</Text>
-              <View
+              <Pressable
                 role="button"
                 testID="byok-discover-btn"
                 accessibilityLabel="探索模型列表"
                 disabled={discovering() || busy()}
                 onPress={() => void runDiscover()}
-                style={feedback()}
-                activeStyle={pressed()}
                 class="h-7 flex-row items-center gap-1 rounded-full bg-primary/10 px-3 hover:bg-primary/20 disabled:opacity-50"
               >
                 <Icon name="search" size={13} color={ink()} />
                 <Text class="text-xs font-semibold text-foreground">
                   {discovering() ? "拉取中…" : "探索模型列表"}
                 </Text>
-              </View>
+              </Pressable>
             </View>
 
             <View class="flex-row items-center gap-2">
@@ -488,17 +484,15 @@ export function ByokModelModal(props: {
                 }}
                 class="h-10 flex-1 rounded-xl bg-muted px-3 text-sm text-foreground"
               />
-              <View
+              <Pressable
                 role="button"
                 testID="byok-add-model-btn"
                 accessibilityLabel="添加模型"
                 onPress={addModelFromInput}
-                style={feedback()}
-                activeStyle={pressed()}
                 class="h-10 items-center justify-center rounded-xl border border-border bg-card px-3.5 hover:bg-muted"
               >
                 <Text class="text-xs font-semibold text-foreground">添加</Text>
-              </View>
+              </Pressable>
             </View>
 
             {discoverNote() ? (
@@ -532,13 +526,11 @@ export function ByokModelModal(props: {
                   {visibleDiscovered().map((opt) => {
                     const checked = isSelected(opt.id);
                     return (
-                      <View
+                      <Pressable
                         role="button"
                         accessibilityLabel={"选择模型 " + opt.id}
                         accessibilityState={{ selected: checked }}
                         onPress={() => toggleDiscoveredModel(opt)}
-                        style={feedback()}
-                        activeStyle={pressed()}
                         class={
                           checked
                             ? "min-h-8 flex-row items-center justify-between gap-2 rounded-lg bg-primary/12 px-2.5 py-1.5"
@@ -556,7 +548,7 @@ export function ByokModelModal(props: {
                           ) : null}
                         </View>
                         {checked ? <Icon name="check" size={14} color={ink()} /> : null}
-                      </View>
+                      </Pressable>
                     );
                   })}
                   {hiddenCount() > 0 ? (
@@ -587,7 +579,7 @@ export function ByokModelModal(props: {
                             : "flex-row items-center gap-1 rounded-full bg-muted pl-2.5 pr-1 py-1"
                         }
                       >
-                        <View
+                        <Pressable
                           role="button"
                           accessibilityLabel={"设为主模型 " + m.id}
                           onPress={() => {
@@ -608,15 +600,15 @@ export function ByokModelModal(props: {
                           {isPrimary ? (
                             <Text class="text-[10px] font-semibold text-background/80">主</Text>
                           ) : null}
-                        </View>
-                        <View
+                        </Pressable>
+                        <Pressable
                           role="button"
                           accessibilityLabel={"移除模型 " + m.id}
                           onPress={() => removeSelectedModel(m.id)}
                           class="size-4 items-center justify-center rounded-full hover:opacity-70"
                         >
                           <Icon name="close" size={10} color={isPrimary ? "#ffffff" : ink()} />
-                        </View>
+                        </Pressable>
                       </View>
                     );
                   })}
@@ -650,30 +642,26 @@ export function ByokModelModal(props: {
         </Scroll>
 
         <View class="flex-row items-center gap-2.5 pt-1">
-          <View
+          <Pressable
             role="button"
             testID="byok-test-btn"
             accessibilityLabel="测试连接"
             disabled={busy()}
             onPress={() => void runTest()}
-            style={feedback()}
-            activeStyle={pressed()}
             class="h-10 flex-1 items-center justify-center rounded-full border border-border bg-card hover:bg-muted disabled:opacity-50"
           >
             <Text class="text-sm font-medium text-foreground">{busy() ? "处理中…" : "测试连接"}</Text>
-          </View>
-          <View
+          </Pressable>
+          <Pressable
             role="button"
             testID="byok-save-btn"
             accessibilityLabel="保存并启用"
             disabled={busy()}
             onPress={() => void saveAndEnable()}
-            style={feedback()}
-            activeStyle={pressed()}
             class="h-10 flex-1 items-center justify-center rounded-full bg-primary hover:opacity-90 disabled:opacity-50"
           >
             <Text class="text-sm font-semibold text-white">保存并启用</Text>
-          </View>
+          </Pressable>
         </View>
       </View>
     </View>

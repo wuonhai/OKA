@@ -24,7 +24,7 @@ import { displayName, loadIdentity, profileDraft } from "./client/identity";
 import type { LibraryItem } from "./client/library";
 import { OkaStore } from "./client/okaClient";
 import { ActionRow, RoundButton } from "./design/controls";
-import { enter, fadeRemoved, fadePanel } from "./design/motion";
+import { enter, fadeRemoved, fadePanel, focusRing } from "./design/motion";
 import { AuthGate } from "./modules/AuthGate";
 import { ByokModelModal } from "./modules/ByokModelModal";
 import { createComposerDrafts } from "./modules/ChatComposer";
@@ -550,8 +550,8 @@ export function App() {
 
       {drawer() && !compact() ? (
         <View class="absolute inset-0 flex-row">
-          <View class="absolute inset-0" onPress={hideDrawer} />
-          <View class="w-[80px]" onPress={hideDrawer} />
+          <View class="absolute inset-0" onPress={hideDrawer} focusStyle={focusRing({ inset: true })} />
+          <View class="w-[80px]" onPress={hideDrawer} focusStyle={focusRing({ inset: true })} />
           <View class="w-[240px] border-r border-border bg-background shadow-xl">
             {drawer() === "files" ? filePanel() : threads()}
             {drawer() === "files" ? (
@@ -562,7 +562,7 @@ export function App() {
       ) : null}
       {panel() === "menu" ? (
         <View class="absolute inset-0">
-          <View class="absolute inset-0" onPress={closePanel} />
+          <View class="absolute inset-0" onPress={closePanel} focusStyle={focusRing({ inset: true })} />
           <View
             class="absolute bottom-2 w-[224px] rounded-[16px] bg-card p-1.5 shadow-xl"
             style={{
@@ -595,7 +595,7 @@ export function App() {
       ) : null}
       {panel() === "settings" ? (
         <View class="absolute inset-0 items-center justify-center">
-          <View class="absolute inset-0 bg-black/10" style={enter("scrim")} onPress={closePanel} />
+          <View class="absolute inset-0 bg-black/10" style={enter("scrim")} onPress={closePanel} focusStyle={focusRing({ inset: true })} />
           <View
             class="overflow-hidden rounded-[34px] bg-background shadow-2xl"
             style={{
@@ -633,7 +633,7 @@ export function App() {
       ) : null}
       {pendingPreview() ? (
         <View class="absolute inset-0 items-center justify-center bg-black/10" style={enter("scrim")}
-          role="button" accessibilityLabel="取消加载" onPress={closePreview}>
+          role="button" accessibilityLabel="取消加载" onPress={closePreview} focusStyle={focusRing({ inset: true })}>
           <View class="rounded-full bg-foreground px-4 py-2">
             <Text class="text-sm text-background">正在打开…</Text>
           </View>

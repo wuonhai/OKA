@@ -2,7 +2,7 @@ import { colorScheme, computed, effect, Image, reduceMotion, signal, Text, untra
 import { Menu, MenuItem } from "nsh/base";
 import type { LibraryItem } from "../client/library";
 import type { OkaStore } from "../client/okaClient";
-import { ink, secondary } from "../design/controls";
+import { ink, Pressable, secondary } from "../design/controls";
 import { FileTypeIcon, Icon, type IconName } from "../design/icons";
 import { feedback, pressed } from "../design/motion";
 import { ArtifactThumbnail } from "./ArtifactThumbnail";
@@ -180,8 +180,8 @@ export function FileRow(props: Props) {
   const kind = () => mediaKind(props.item);
   return (
     <View class="h-16 flex-row items-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5">
-      <View role="button" accessibilityLabel={props.item.title}
-        style={feedback()} activeStyle={pressed()} onPress={props.onPress}
+      <Pressable role="button" accessibilityLabel={props.item.title}
+        onPress={props.onPress}
         class="h-full flex-1 flex-row items-center gap-3">
         <View class="mb-0.5 w-[38px] items-center justify-center">
           {props.selecting ? <Mark selected={props.selected} /> : kind() ? (
@@ -199,7 +199,7 @@ export function FileRow(props: Props) {
             {format(props.item)}
           </Text>
         </View>
-      </View>
+      </Pressable>
       {!props.selecting ? <FileOptions {...props} /> : null}
     </View>
   );
@@ -214,9 +214,9 @@ export function MediaTile(props: Props & { compact: boolean }) {
     <View class={props.compact ? "overflow-hidden rounded-xl bg-muted" : "overflow-hidden rounded-[16px] bg-muted"}
       style={{ width: props.width, height: props.width }}
       onMouseEnter={() => hover.set(true)} onMouseLeave={() => hover.set(false)}>
-      <View class="size-full items-center justify-center" role="button" accessibilityLabel={props.item.title}
+      <Pressable class="size-full items-center justify-center" role="button" accessibilityLabel={props.item.title}
         accessibilityState={{ selected: props.selected }}
-        style={feedback()} activeStyle={pressed()} onPress={props.onPress} onLongPress={more} onContextMenu={more}>
+        onPress={props.onPress} onLongPress={more} onContextMenu={more}>
         {kind() === "image" ? <LocalPhoto store={props.store} item={props.item} /> : (
           <View class="size-full items-center justify-center gap-2 px-2">
             <Icon name={kind() === "video" ? "video" : "audio"} size={32} color={secondary()} />
@@ -224,11 +224,11 @@ export function MediaTile(props: Props & { compact: boolean }) {
               style={{ numberOfLines: 1 }}>{props.item.title}</Text>
           </View>
         )}
-      </View>
+      </Pressable>
       {props.selecting ? (
         <View class="absolute right-2 top-2" style={{ pointerEvents: "none" }}><Mark selected={props.selected} /></View>
       ) : (
-        <View class="absolute right-2 top-2" style={{ ...feedback(), opacity: props.compact || hover() || menu() ? 1 : 0 }}>
+        <View class="absolute right-2 top-2" focusWithinStyle={{ opacity: 1 }} style={{ ...feedback(), opacity: props.compact || hover() || menu() ? 1 : 0 }}>
           <FileOptions {...props} tile open={menu()} onOpen={menu.set} />
         </View>
       )}
@@ -240,7 +240,7 @@ export function FileCard(props: Props) {
   return (
     <View class="overflow-hidden rounded-[16px] border border-border bg-card hover:shadow-sm"
       style={{ ...feedback(), width: props.width, borderColor: props.selected ? "#1682fa" : undefined }}>
-      <View role="button" accessibilityLabel={props.item.title} style={feedback()} activeStyle={pressed()}
+      <Pressable role="button" accessibilityLabel={props.item.title}
         accessibilityState={{ selected: props.selected }} onPress={props.onPress}>
         <View class="overflow-hidden" style={{ height: Math.round(props.width * 0.645) }}>
           {props.item.metadataOnly ? (
@@ -266,14 +266,13 @@ export function FileCard(props: Props) {
             </View>
           </View>
         </View>
-      </View>
+      </Pressable>
       {!props.selecting ? (
-        <View role="button" accessibilityLabel={"查看原消息 " + props.item.title} onPress={props.onChat}
+        <Pressable role="button" accessibilityLabel={"查看原消息 " + props.item.title} onPress={props.onChat}
           tooltip={<Text class="rounded-lg bg-foreground px-3 py-1.5 text-xs text-background">{"查看原消息 · " + props.item.threadTitle}</Text>}
-          class="absolute right-2 bottom-3 size-9 items-center justify-center rounded-full hover:bg-muted"
-          style={feedback()} activeStyle={pressed()}>
+          class="absolute right-2 bottom-3 size-9 items-center justify-center rounded-full hover:bg-muted">
           <Icon name="chat" color={secondary()} size={17} />
-        </View>
+        </Pressable>
       ) : null}
     </View>
   );

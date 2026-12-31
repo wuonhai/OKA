@@ -1,12 +1,22 @@
-import { createMotion, LayoutAnimation, platform, reduceMotion, type MotionSpec, type ViewStyle } from "nsh";
+import { colorScheme, createMotion, LayoutAnimation, platform, reduceMotion, type MotionSpec, type ViewStyle } from "nsh";
 
 // Motion runs on the host. System reduced motion wins over all timings.
 export function feedback(): ViewStyle {
   return {
-    transitionProperty: "background-color, color, opacity, transform, scale, border-color",
+    transitionProperty: "background-color, color, opacity, transform, scale, border-color, box-shadow",
     transitionDuration: reduceMotion() ? 0 : 150,
     transitionTimingFunction: "cubic-bezier(.4,0,.2,1)",
   };
+}
+
+export function focusRing(options?: { inset?: boolean }): ViewStyle {
+  const dark = colorScheme() === "dark";
+  const halo = dark ? "#181819" : "#fcfcfc";
+  const ring = dark ? "#0074e8" : "#0564c9";
+  const boxShadow = options?.inset
+    ? `inset 0 0 0 2px ${ring}, inset 0 0 0 4px ${halo}`
+    : `0 0 0 2px ${halo}, 0 0 0 4px ${ring}`;
+  return reduceMotion() ? { boxShadow, transitionDuration: 0 } : { boxShadow };
 }
 
 export function pressed(): ViewStyle {

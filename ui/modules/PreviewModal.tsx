@@ -1,7 +1,8 @@
 import { colorScheme, computed, createMotion, effect, List, reduceMotion, safeAreaInsets, Scroll, signal, Text, View, windowSize, type ListRef, type ScrollRef } from "nsh";
 import { Menu, TextView } from "nsh/base";
+import { Pressable } from "../design/controls";
 import { FileTypeIcon, Icon, type IconName } from "../design/icons";
-import { enter, feedback, pressed, resizePanes } from "../design/motion";
+import { enter, feedback, focusRing, resizePanes } from "../design/motion";
 import { LibraryAction, mediaKind, menuStyle } from "./LibraryItems";
 import { MediaViewer } from "./MediaViewer";
 import type { OkaStore } from "../client/okaClient";
@@ -151,10 +152,10 @@ export function PreviewModal(props: {
         ) : null}
         <View class="flex-row items-center">
           <Button icon="zoomOut" label="缩小" onPress={() => magnify(zoom() - 10)} disabled={zoom() <= 60} />
-          <View role="button" hitSlop={4} accessibilityLabel="重置缩放" onPress={() => magnify(100)}
+          <Pressable role="button" hitSlop={4} accessibilityLabel="重置缩放" onPress={() => magnify(100)}
             class="h-8 w-12 justify-center rounded-full hover:bg-muted">
             <Text class="text-center text-[13px] text-foreground">{zoom()}%</Text>
-          </View>
+          </Pressable>
           <Button icon="zoomIn" label="放大" onPress={() => magnify(zoom() + 10)} disabled={zoom() >= 200} />
         </View>
       </View>
@@ -173,7 +174,7 @@ export function PreviewModal(props: {
     props.onDiscuss(item()!, "", buildContextRef());
   };
   const options = () => (
-    <Menu {...menuStyle()} trigger={<View hitSlop={4} class="size-9 items-center justify-center rounded-full hover:bg-muted"
+    <Menu {...menuStyle()} trigger={<View hitSlop={4} focusStyle={focusRing()} class="size-9 items-center justify-center rounded-full hover:bg-muted"
       accessibilityLabel="预览选项"><Icon name="dotsH" size={20} color={ink()} /></View>}>
       {markdown() && available() ? <LibraryAction label={original() ? "阅读模式" : "查看源代码"} icon="doc"
         run={() => original.set(!original())} /> : null}
@@ -220,7 +221,7 @@ export function PreviewModal(props: {
                 contentClass="py-4" each={Array.from({ length: total() }, (_, i) => i + 1)}
                 estimatedItemSize={160} initialScrollIndex={current() > 1 ? current() - 1 : undefined} scrollbar={false}>
                 {(page) => (
-                  <View role="button" accessibilityLabel={`第 ${page()} 页`} onPress={() => go(page())}
+                  <Pressable role="button" accessibilityLabel={`第 ${page()} 页`} onPress={() => go(page())}
                     class="items-center gap-2 pb-4">
                       <View style={feedback()} class={current() === page()
                       ? "h-[124px] w-[94px] gap-1 rounded-lg border-2 border-primary bg-white p-2 shadow-sm"
@@ -235,7 +236,7 @@ export function PreviewModal(props: {
                     <Text class={current() === page() ? "text-xs font-semibold text-primary" : "text-xs text-muted-foreground"}>
                       {page()}
                     </Text>
-                  </View>
+                  </Pressable>
                 )}
               </List>
             ) : null}
@@ -353,15 +354,13 @@ function Sheet(props: {
             props.sheet.sheetNames.map((name, idx) => {
               const selected = idx === props.sheet.sheetIndex;
               return (
-                <View
+                <Pressable
                   role="button"
                   testID={"sheet-tab-" + idx}
                   accessibilityLabel={"工作表 " + name}
                   accessibilityState={{ selected }}
                   disabled={props.loading}
                   onPress={() => { if (!selected) props.onSelectSheet(idx); }}
-                  style={feedback()}
-                  activeStyle={pressed()}
                   class={
                     selected
                       ? "h-8 justify-center rounded-full bg-foreground px-3"
@@ -371,7 +370,7 @@ function Sheet(props: {
                   <Text class={selected ? "text-xs font-semibold text-background" : "text-xs text-foreground"}>
                     {name}
                   </Text>
-                </View>
+                </Pressable>
               );
             })
           ) : (
@@ -416,11 +415,10 @@ function Button(props: {
   onPress: () => void;
 }) {
   return (
-    <View role="button" hitSlop={4} accessibilityLabel={props.label} disabled={props.disabled} onPress={props.onPress}
-      style={feedback()} activeStyle={pressed()}
+    <Pressable role="button" hitSlop={4} accessibilityLabel={props.label} disabled={props.disabled} onPress={props.onPress}
       class="h-9 min-w-9 flex-row items-center justify-center gap-1.5 rounded-full px-2 hover:bg-muted disabled:opacity-30">
       <Icon name={props.icon} size={18} color={ink()} />
       {props.showLabel ? <Text class="text-sm text-foreground">{props.label}</Text> : null}
-    </View>
+    </Pressable>
   );
 }

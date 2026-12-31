@@ -12,8 +12,8 @@ import {
   saveName,
 } from "../client/identity";
 import type { OkaStore } from "../client/okaClient";
-import { Avatar, Pill, RoundButton } from "../design/controls";
-import { enter, feedback, pressed } from "../design/motion";
+import { Avatar, Pill, Pressable, RoundButton } from "../design/controls";
+import { enter, focusRing } from "../design/motion";
 
 export type CompanionPanel = "profile" | "shortcuts" | "report" | "thread";
 export type ProfileEdit = "avatar" | "name";
@@ -100,8 +100,7 @@ function ProfileEditor(props: {
     <View class="gap-4">
       <View class="items-center gap-2 py-1">
         {props.mode === "avatar" ? (
-          <View role="button" accessibilityLabel="选择照片" onPress={() => void choosePhoto()}
-            style={feedback()} activeStyle={pressed()}>
+          <Pressable role="button" accessibilityLabel="选择照片" onPress={() => void choosePhoto()}>
             <Avatar
               size={124}
               preview={photo()}
@@ -110,7 +109,7 @@ function ProfileEditor(props: {
                 error.set("无法显示这张照片，请重新选择。");
               }}
             />
-          </View>
+          </Pressable>
         ) : (
           <Avatar size={props.mode === "name" ? 76 : 110} />
         )}
@@ -207,7 +206,7 @@ export function Companion(props: {
     : headlines[props.panel];
   return (
     <View testID="companion-panel" class="absolute inset-0 items-center justify-center px-3">
-      <View class="absolute inset-0 bg-black/10" style={enter("scrim")} onPress={props.close} />
+      <View class="absolute inset-0 bg-black/10" style={enter("scrim")} onPress={props.close} focusStyle={focusRing({ inset: true })} />
       <View
         class="w-full max-w-[420px] gap-4 rounded-[30px] bg-background p-6 shadow-2xl"
         style={{ ...entrance, maxHeight: windowSize().height - 32 }}
@@ -247,9 +246,9 @@ export function Companion(props: {
                     else deleting.set(false);
                   }}
                 />
-                <View role="button" onPress={props.deleteThread} class="rounded-full bg-destructive p-3">
+                <Pressable role="button" onPress={props.deleteThread} class="rounded-full bg-destructive p-3">
                   <Text class="text-center text-sm font-semibold text-white">确认删除</Text>
-                </View>
+                </Pressable>
               </View>
             ) : (
               <View class="gap-4">
@@ -262,9 +261,9 @@ export function Companion(props: {
                   onSubmit={rename}
                 />
                 <Pill label="保存名称" large primary onPress={rename} />
-                <View role="button" onPress={() => deleting.set(true)} class="p-1">
+                <Pressable role="button" onPress={() => deleting.set(true)} class="p-1">
                   <Text class="text-center text-sm text-destructive">删除旁聊</Text>
-                </View>
+                </Pressable>
               </View>
             )
           ) : null}

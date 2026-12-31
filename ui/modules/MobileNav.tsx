@@ -3,9 +3,10 @@ import {
   Scroll, signal, Text, View, windowSize, type JSX,
 } from "nsh";
 import { displayName } from "../client/identity";
+import { Pressable } from "../design/controls";
 import { Icon } from "../design/icons";
 import { createRailAnimation, RailGlyph } from "../design/RailGlyph";
-import { feedback, pressed } from "../design/motion";
+import { feedback, focusRing } from "../design/motion";
 import { destinations, SidebarAccountBadge, ThreadRow, type Page, type ThreadProps } from "./Navigation";
 
 type Destination = (typeof destinations)[number];
@@ -34,7 +35,7 @@ function NavButton(props: { item: Destination; selected: boolean; drawer?: boole
   });
   const release = () => down.set(false);
   return (
-    <View role="button" testID={(drawer ? "drawer-" : "bottom-") + item.id} accessibilityLabel={label}
+    <Pressable role="button" testID={(drawer ? "drawer-" : "bottom-") + item.id} accessibilityLabel={label}
       accessibilityState={{ selected: props.selected }}
       onLongPress={props.onHold} onContextMenu={props.onHold}
       accessibilityHint={props.onHold ? "长按打开聊天列表" : undefined}
@@ -48,7 +49,7 @@ function NavButton(props: { item: Destination; selected: boolean; drawer?: boole
       class={!drawer ? "h-12 flex-1 items-center justify-center" : props.selected
         ? "h-11 flex-row items-center gap-3.5 rounded-xl bg-[#ededee] px-3 dark:bg-[#202020]"
         : "h-11 flex-row items-center gap-3.5 rounded-xl px-3 hover:bg-muted"}
-      style={feedback()} activeStyle={{ opacity: 0.76 }}>
+      activeStyle={{ opacity: 0.76 }}>
       <View style={{ ...feedback(), pointerEvents: "none",
         transitionDuration: reduceMotion() ? 0 : down() ? 55 : 115,
         scale: !reduceMotion() && down() ? 0.88 : 1 }}>
@@ -57,7 +58,7 @@ function NavButton(props: { item: Destination; selected: boolean; drawer?: boole
           cutout={cutout()} strokeWidth={1.85} />
       </View>
       {drawer ? <Text class="text-[17px] font-semibold text-foreground">{label}</Text> : null}
-    </View>
+    </Pressable>
   );
 }
 
@@ -99,10 +100,10 @@ export function MobileDrawer(props: DrawerProps) {
         ))}
         <View class="mt-6 h-10 flex-row items-center justify-between px-2.5">
           <Text class="text-[13px] font-medium text-muted-foreground">{archived() ? "已归档的聊天" : "旁聊"}</Text>
-          <View role="button" accessibilityLabel={archived() ? "显示旁聊" : "显示已归档的聊天"}
-            onPress={() => archived.update((v) => !v)} class="size-9 items-center justify-center" activeStyle={pressed()}>
+          <Pressable role="button" accessibilityLabel={archived() ? "显示旁聊" : "显示已归档的聊天"}
+            onPress={() => archived.update((v) => !v)} class="size-9 items-center justify-center">
             <Icon name={archived() ? "chevronLeft" : "archive"} color="#848488" size={17} />
-          </View>
+          </Pressable>
         </View>
         {visible().map((thread) => <ThreadRow {...props} thread={thread} />)}
         {archived() && !visible().length ? <Text class="px-3 text-sm text-muted-foreground">没有已归档的聊天</Text> : null}
@@ -119,19 +120,19 @@ export function MobileDrawer(props: DrawerProps) {
         ) : null}
       </Scroll>
       <View class="h-16 flex-row items-center gap-2.5 px-2 pt-2.5">
-        <View role="button" accessibilityLabel="设置" onPress={props.onSettings} activeStyle={pressed()}
+        <Pressable role="button" accessibilityLabel="设置" onPress={props.onSettings}
           class="size-11 items-center justify-center rounded-full bg-[#ededee] dark:bg-[#333335]">
           <Icon name="settings" color={ink()} size={21} />
-        </View>
-        <View role="button" accessibilityLabel="搜索聊天" onPress={() => props.navigate("search")} activeStyle={pressed()}
+        </Pressable>
+        <Pressable role="button" accessibilityLabel="搜索聊天" onPress={() => props.navigate("search")}
           class="h-12 flex-1 flex-row items-center gap-3 rounded-full bg-[#ededee] px-3 dark:bg-[#414143]">
           <Icon name="search" color="#99999c" size={20} />
           <Text class="text-base font-medium text-muted-foreground">搜索</Text>
-        </View>
-        <View role="button" accessibilityLabel="新建旁聊" onPress={props.create} activeStyle={pressed()}
+        </Pressable>
+        <Pressable role="button" accessibilityLabel="新建旁聊" onPress={props.create}
           class="size-11 items-center justify-center rounded-full bg-[#ededee] dark:bg-[#333335]">
           <Icon name="newChat" color={ink()} size={20} />
-        </View>
+        </Pressable>
       </View>
     </View>
   );
@@ -206,7 +207,7 @@ export function MobileFrame(props: NavProps & {
         ) : null}
       </View>
       {props.open && props.compact ? (
-        <View role="button" accessibilityLabel="收起" onPress={props.onClose}
+        <View role="button" accessibilityLabel="收起" onPress={props.onClose} focusStyle={focusRing({ inset: true })}
           class="absolute inset-y-0 right-0" style={{ left: extent() }} />
       ) : null}
     </View>

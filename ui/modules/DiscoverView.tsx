@@ -4,8 +4,8 @@ import {
 } from "nsh";
 import { Dialog } from "nsh/base";
 import { FileTypeIcon, Icon, type IconName } from "../design/icons";
-import { ink } from "../design/controls";
-import { enter, feedback, pressed } from "../design/motion";
+import { ink, Pressable } from "../design/controls";
+import { enter } from "../design/motion";
 import { Actions, DiscoverHeader, type Action, type HeaderProps } from "./DiscoverActions";
 import { Goals } from "./Goals";
 import {
@@ -37,12 +37,11 @@ function StoryPreview(props: DiscoverProps & { story: Story }) {
   return (
     <View class="w-full max-w-[302px] gap-2 pt-2.5">
       {report || notes ? (
-        <View
+        <Pressable
           role="button" onPress={() => props.onOpenArtifact(files[0])}
           accessibilityLabel={"查看" + files[0].title}
           class="h-[170px] justify-center gap-3 overflow-hidden rounded-xl border border-border px-4 hover:opacity-85"
-          style={{ ...feedback(), backgroundColor: report ? "#eef2ff" : "#f5f1e8" }}
-          activeStyle={pressed()}
+          style={{ backgroundColor: report ? "#eef2ff" : "#f5f1e8" }}
         >
           <Text class="text-[15px] font-semibold text-[#1a2137]">
             {report ? "Q4 渠道转化率" : "产品评审 · 行动清单"}
@@ -66,21 +65,21 @@ function StoryPreview(props: DiscoverProps & { story: Story }) {
               <Text class="text-xs text-[#82745f]">{files[0].title}</Text>
             </View>
           )}
-        </View>
+        </Pressable>
       ) : files.length ? (
         files.map((file) => (
-          <View role="button" onPress={() => props.onOpenArtifact(file)} style={feedback()} activeStyle={pressed()}
+          <Pressable role="button" onPress={() => props.onOpenArtifact(file)}
             class="flex-row items-center gap-2 rounded-xl border border-border bg-card p-3 hover:bg-muted">
             {file.kind === "image" || file.kind === "video"
               ? <Icon name={file.kind === "image" ? "photo" : "video"} color={ink()} size={26} />
               : <FileTypeIcon filename={file.title} size={30} />}
             <Text class="flex-1 truncate text-sm text-foreground">{file.title}</Text>
-          </View>
+          </Pressable>
         ))
       ) : (
-        <View role="button" onPress={props.onSchedules} class="self-start py-1">
+        <Pressable role="button" onPress={props.onSchedules} class="self-start py-1">
           <Text class="text-sm text-[#0064d1] dark:text-[#79b4ff]">查看日程计划</Text>
-        </View>
+        </Pressable>
       )}
     </View>
   );
@@ -97,14 +96,14 @@ function LikeButton(props: { liked: boolean; toggle: () => void; title: string }
     props.toggle();
   };
   return (
-    <View role="button" accessibilityLabel={(props.liked ? "取消喜欢 " : "喜欢 ") + props.title}
+    <Pressable role="button" accessibilityLabel={(props.liked ? "取消喜欢 " : "喜欢 ") + props.title}
       accessibilityState={{ pressed: props.liked }} onPress={toggle}
       class="h-9 w-7 items-center justify-center rounded-full hover:bg-muted">
       <View style={heart.style}>
         {props.liked ? <Text class="text-[22px] text-[#e2415b]">♥</Text>
           : <Icon name="heart" size={20} color={ink()} strokeWidth={1.5} />}
       </View>
-    </View>
+    </Pressable>
   );
 }
 
@@ -157,12 +156,11 @@ function Feed(props: DiscoverProps & HeaderProps & { wide: boolean }) {
               <StoryPreview {...props} story={story} />
               <View class="mt-3 flex-row items-center gap-3">
                 <LikeButton liked={liked.has(story.id)} toggle={() => liked.toggle(story.id)} title={story.title} />
-                <View role="button" onPress={() => props.onDiscuss("我们聊聊「" + story.title + "」。" + story.summary)}
-                  style={feedback()} activeStyle={pressed()}
+                <Pressable role="button" onPress={() => props.onDiscuss("我们聊聊「" + story.title + "」。" + story.summary)}
                   class="h-9 flex-row items-center gap-2 rounded-full px-1 hover:bg-muted">
                   <Icon name="chat" size={19} color={ink()} strokeWidth={1.5} />
                   <Text class="text-[13px] text-foreground">讨论</Text>
-                </View>
+                </Pressable>
               </View>
             </View>
           </View>
@@ -170,9 +168,9 @@ function Feed(props: DiscoverProps & HeaderProps & { wide: boolean }) {
         {!visible().length ? (
           <View class="items-center gap-4 pt-12">
             <Text class="text-base text-muted-foreground">这里还没有事件</Text>
-            {filter() !== filters[0] ? <View role="button" onPress={() => filter.set(filters[0])}>
+            {filter() !== filters[0] ? <Pressable role="button" onPress={() => filter.set(filters[0])}>
               <Text class="text-sm text-foreground">查看全部事件</Text>
-            </View> : null}
+            </Pressable> : null}
           </View>
         ) : null}
       </View>
@@ -197,14 +195,14 @@ function Ideas(props: DiscoverProps & HeaderProps) {
           <View class="gap-6">
             {section.items.filter((idea) => !hidden.has(idea.title)).map((idea) => (
               <View class="flex-row items-start gap-3">
-                <View role="button" accessibilityLabel={idea.title} onPress={() => detail.set(idea)} style={feedback()} activeStyle={pressed()}
+                <Pressable role="button" accessibilityLabel={idea.title} onPress={() => detail.set(idea)}
                   class="flex-1 flex-row items-start gap-3 rounded-xl hover:bg-muted/60">
                   <Portrait icon={idea.icon} />
                   <View class="flex-1 gap-0.5">
                     <Text class="text-[16px] font-medium leading-[22px] text-foreground">{idea.title}</Text>
                     <Text class="text-[14px] leading-5 text-[#606062] dark:text-[#b1b1b6]">{idea.summary}</Text>
                   </View>
-                </View>
+                </Pressable>
                 <Actions label={"更多操作 " + idea.title} items={[
                   { label: "查看点子", run: () => detail.set(idea) },
                   { label: "讨论", run: () => props.onDiscuss(idea.prompt) },
@@ -213,9 +211,9 @@ function Ideas(props: DiscoverProps & HeaderProps) {
               </View>
             ))}
             {section.items.some((item) => hidden.has(item.title)) ? (
-              <View role="button" class="self-start py-2" onPress={() => hidden.restore(section.items.map((item) => item.title))}>
+              <Pressable role="button" class="self-start py-2" onPress={() => hidden.restore(section.items.map((item) => item.title))}>
                 <Text class="text-sm text-muted-foreground">恢复本组已隐藏的点子</Text>
-              </View>
+              </Pressable>
             ) : null}
           </View>
         </View>
@@ -225,20 +223,20 @@ function Ideas(props: DiscoverProps & HeaderProps) {
           class="m-auto w-[90%] max-w-[450px] gap-4 rounded-3xl bg-card p-6 shadow-xl">
           <View class="flex-row items-start justify-between">
             <Portrait icon={detail()!.icon} />
-            <View role="button" accessibilityLabel="关闭点子" onPress={close} class="size-8 items-center justify-center rounded-full bg-muted">
+            <Pressable role="button" accessibilityLabel="关闭点子" onPress={close} class="size-8 items-center justify-center rounded-full bg-muted">
               <Icon name="close" size={17} color={ink()} />
-            </View>
+            </Pressable>
           </View>
           <Text class="text-[22px] font-bold text-foreground">{detail()!.title}</Text>
           <Text class="text-base leading-6 text-foreground">{detail()!.summary}</Text>
           <Text class="rounded-xl bg-muted p-3 text-sm leading-[21px] text-muted-foreground">{detail()!.prompt}</Text>
-          <View role="button" style={feedback()} activeStyle={pressed()} class="items-center rounded-full bg-[#0766cd] py-3 hover:opacity-90" onPress={() => {
+          <Pressable role="button" class="items-center rounded-full bg-[#0766cd] py-3 hover:opacity-90" onPress={() => {
             const prompt = detail()!.prompt;
             close();
             props.onDiscuss(prompt);
           }}>
             <Text class="text-[15px] font-semibold text-white">开始讨论</Text>
-          </View>
+          </Pressable>
         </Dialog>
       ) : null}
     </View>

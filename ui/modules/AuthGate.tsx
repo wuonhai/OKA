@@ -1,9 +1,9 @@
 import { Scroll, signal, Text, View, windowSize } from "nsh";
 import { Input } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
-import { Avatar, ink, secondary } from "../design/controls";
+import { Avatar, ink, Pressable, secondary } from "../design/controls";
 import { Icon } from "../design/icons";
-import { enter, feedback, pressed } from "../design/motion";
+import { enter } from "../design/motion";
 
 export function AuthGate(props: { store: OkaStore }) {
   const { store } = props;
@@ -98,15 +98,13 @@ export function AuthGate(props: { store: OkaStore }) {
             </View>
 
             <View class="gap-2 pt-1">
-              <View
+              <Pressable
                 role="button"
                 accessibilityLabel="服务器地址设置"
                 onPress={() => {
                   if (!showServer()) serverUrl.set(store.baseUrl());
                   showServer.update((v) => !v);
                 }}
-                style={feedback()}
-                activeStyle={pressed()}
                 class="flex-row items-center justify-between rounded-xl px-1 py-1 hover:opacity-80"
               >
                 <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
@@ -118,7 +116,7 @@ export function AuthGate(props: { store: OkaStore }) {
                   </Text>
                   <Icon name={showServer() ? "chevronDown" : "chevronRight"} size={13} color={secondary()} />
                 </View>
-              </View>
+              </Pressable>
 
               {showServer() ? (
                 <Input
@@ -147,34 +145,30 @@ export function AuthGate(props: { store: OkaStore }) {
           ) : null}
 
           <View class="gap-2.5">
-            <View
+            <Pressable
               role="button"
               testID="auth-login-btn"
               accessibilityLabel="登录账号"
               disabled={busy()}
               onPress={() => void submitLogin()}
-              style={feedback()}
-              activeStyle={pressed()}
               class="h-11 items-center justify-center rounded-full bg-primary hover:opacity-90 disabled:opacity-50"
             >
               <Text class="text-[15px] font-semibold text-white">
                 {busy() ? "登录中…" : "登录账号"}
               </Text>
-            </View>
+            </Pressable>
 
-            <View
+            <Pressable
               role="button"
               testID="auth-skip-btn"
               accessibilityLabel="跳过登录"
               disabled={busy()}
               onPress={() => void skip()}
-              style={feedback()}
-              activeStyle={pressed()}
               class="h-11 flex-row items-center justify-center gap-2 rounded-full border border-border bg-background hover:bg-muted disabled:opacity-50"
             >
               <Icon name="cpu" size={16} color={ink()} />
               <Text class="text-sm font-medium text-foreground">跳过登录（离线 BYOK 模式）</Text>
-            </View>
+            </Pressable>
           </View>
         </View>
       </Scroll>

@@ -3,8 +3,9 @@ import { Clipboard, colorScheme, platform, reduceMotion, signal, Text, View } fr
 import { FileDialog } from "nsh/desktop";
 import { Input, TextView } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
+import { Pressable } from "../design/controls";
 import { FileTypeIcon, Icon, QrMatrixGraphic } from "../design/icons";
-import { enter, feedback, pressed, resizePanes } from "../design/motion";
+import { enter, feedback, resizePanes } from "../design/motion";
 import type { Artifact, ChatMessage, DecisionCard, MessageBlock } from "../protocol/types";
 import { messageSummary } from "./ChatComposer";
 import { ArtifactThumbnail } from "./ArtifactThumbnail";
@@ -49,15 +50,15 @@ function TableBlock(props: { table: Table; store: OkaStore }) {
     <View class="w-full overflow-hidden rounded-[15px] bg-card px-3 py-1">
       <View class="min-h-9 flex-row items-center gap-1">
         <Text class="flex-1 text-sm font-semibold text-foreground">{props.table.title || "表格"}</Text>
-        <View role="button" accessibilityLabel="复制表格 (TSV)" class="size-7 items-center justify-center rounded-full hover:bg-muted"
+        <Pressable role="button" accessibilityLabel="复制表格 (TSV)" class="size-7 items-center justify-center rounded-full hover:bg-muted"
           onPress={() => void copy(props.store, rows().map((r) => r.join("\t")).join("\n"), "已复制 TSV")}>
           <Icon name="copy" size={15} color={muted()} />
-        </View>
-        <View role="button" accessibilityLabel={platform.os === "web" || !platform.desktop ? "复制 CSV" : "导出 CSV"}
+        </Pressable>
+        <Pressable role="button" accessibilityLabel={platform.os === "web" || !platform.desktop ? "复制 CSV" : "导出 CSV"}
           class="size-7 items-center justify-center rounded-full hover:bg-muted"
           onPress={() => void exportTable(props.store, props.table)}>
           <Icon name="download" size={16} color={muted()} />
-        </View>
+        </Pressable>
       </View>
       {rows().map((row, index) => (
         <View class="flex-row border-t border-border py-1.5">
@@ -94,9 +95,8 @@ function Decision(props: { store: OkaStore; card: DecisionCard }) {
             </View>
           ) : null}
           {props.card.options.map((option) => (
-            <View role="button" disabled={resolved()} onPress={() => resolve(option.id, option.label)}
-              style={{ ...feedback(), opacity: resolved() && !selected(option.label) ? 0.44 : 1 }}
-              activeStyle={pressed()}
+            <Pressable role="button" disabled={resolved()} onPress={() => resolve(option.id, option.label)}
+              style={{ opacity: resolved() && !selected(option.label) ? 0.44 : 1 }}
               class={selected(option.label)
                 ? "min-h-[42px] flex-row items-center gap-2 rounded-xl border-2 border-black px-[11px] py-[7px] dark:border-white"
                 : "min-h-[42px] flex-row items-center gap-2 rounded-xl border border-dashed border-[#00000031] px-3 py-2 hover:bg-card/60 dark:border-[#ffffff44]"}>
@@ -111,7 +111,7 @@ function Decision(props: { store: OkaStore; card: DecisionCard }) {
                   <Icon name="check" size={13} color={colorScheme() === "dark" ? "#000000" : "#ffffff"} strokeWidth={3} />
                 </View>
               ) : null}
-            </View>
+            </Pressable>
           ))}
           {resolved() ? (
             <Text class="text-[13px] text-muted-foreground">已处理：{props.card.resolutionLabel}</Text>
@@ -119,10 +119,10 @@ function Decision(props: { store: OkaStore; card: DecisionCard }) {
             <View class="flex-row items-center gap-2 rounded-[14px] bg-card py-1 pl-3 pr-1">
               <Input value={custom()} onChange={(e) => custom.set(e.value)}
                 onSubmit={() => resolve("", custom())} placeholder="其他回答" class="h-8 flex-1 text-sm text-foreground" />
-              <View role="button" accessibilityLabel="提交回答" onPress={() => resolve("", custom())}
+              <Pressable role="button" accessibilityLabel="提交回答" onPress={() => resolve("", custom())}
                 disabled={!custom().trim()} class="size-8 items-center justify-center rounded-full bg-foreground disabled:opacity-40">
                 <Icon name="sendUp" size={16} color={colorScheme() === "dark" ? "#111112" : "#ffffff"} />
-              </View>
+              </Pressable>
             </View>
           ) : null}
         </View>
@@ -143,7 +143,7 @@ function AttachmentCard(props: {
   const title = () => artifact()?.title ?? (props.block.type === "image" ? props.block.alt : props.block.title) ?? "文件";
   const filename = () => title().split(".").pop()?.toUpperCase() ?? "";
   return (
-    <View role="button" accessibilityLabel={title()} style={feedback()} activeStyle={pressed()}
+    <Pressable role="button" accessibilityLabel={title()}
       hoverStyle={{ scale: reduceMotion() ? 1 : 1.012 }} onPress={() => {
       const art = artifact();
       if (art) props.onOpenArtifact(art);
@@ -162,7 +162,7 @@ function AttachmentCard(props: {
           <Text class="text-[13px] text-muted-foreground">{filename()}</Text>
         </View>
       </View>
-    </View>
+    </Pressable>
   );
 }
 
@@ -172,9 +172,8 @@ function ToolDetails(props: { msg: ChatMessage }) {
   const running = () => tool()?.state === "running" || props.msg.status === "streaming";
   return (
     <View class="max-w-full gap-1">
-      <View role="button" accessibilityLabel={open() ? "收起思考过程" : "查看思考过程"}
+      <Pressable role="button" accessibilityLabel={open() ? "收起思考过程" : "查看思考过程"}
         onPress={() => { resizePanes(); open.update((v) => !v); }}
-        activeStyle={pressed()} style={feedback()}
         class="max-w-full flex-row items-center gap-1.5 rounded-xl px-1 py-0.5 hover:bg-muted">
         <Icon name={running() ? "refresh" : tool()?.state === "failed" ? "close" : "check"} color={muted()} size={13} />
         <Text class="shrink text-[13px] text-muted-foreground">
@@ -183,7 +182,7 @@ function ToolDetails(props: { msg: ChatMessage }) {
         <View style={{ ...feedback(), transform: open() ? "rotate(90deg)" : "rotate(0deg)" }}>
           <Icon name="chevronRight" color={muted()} size={12} />
         </View>
-      </View>
+      </Pressable>
       {open() ? (
         <View class="gap-1 rounded-[16px] bg-muted px-4 py-2.5" style={enter("scrim")}>
           {props.msg.thinking ? <Text class="text-sm leading-5 text-foreground">{props.msg.thinking}</Text> : null}
@@ -223,10 +222,10 @@ export function ChatBlocks(props: {
       {props.msg.blocks.some((b) => b.type === "text" || b.type === "table") || reply() ? (
         <View class={bubble() + (props.compact ? " max-w-full gap-2.5 px-4 py-3" : " max-w-full gap-2.5 px-4 py-[11px]")}>
           {reply() ? (
-            <View role="button" accessibilityLabel="定位引用消息" onPress={() => props.store.jumpMessageId.set(reply()!.id)}
+            <Pressable role="button" accessibilityLabel="定位引用消息" onPress={() => props.store.jumpMessageId.set(reply()!.id)}
               class="rounded-xl bg-black/5 px-2.5 py-2">
               <Text class="text-sm text-foreground" style={{ numberOfLines: 2 }}>{messageSummary(reply()!, props.store.decisions())}</Text>
-            </View>
+            </Pressable>
           ) : null}
           {props.msg.blocks.map((block) => block.type === "text" ? (
             user() ? (
@@ -249,7 +248,7 @@ export function ChatBlocks(props: {
         </View>
       ) : null}
       {props.msg.attachments?.map((file) => (
-        <View class={bubble() + " max-w-full flex-row items-center gap-2 px-3 py-2.5"}
+        <Pressable class={bubble() + " max-w-full flex-row items-center gap-2 px-3 py-2.5"}
           role="button" accessibilityLabel={"预览附件 " + file.name}
           onPress={() => {
             const item = props.store.library().find((entry) =>
@@ -262,7 +261,7 @@ export function ChatBlocks(props: {
             <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{file.name}</Text>
             <Text class="text-xs text-foreground">{Math.ceil(file.size / 1024)} KB</Text>
           </View>
-        </View>
+        </Pressable>
       ))}
       {props.msg.blocks.map((b) => b.type === "decision_ref" && card(b.decision_id) ? (
         <Decision store={props.store} card={card(b.decision_id)!} />

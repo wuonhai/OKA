@@ -1,9 +1,9 @@
 import { cleanup, computed, effect, keymap, keyboardFrame, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Input } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
-import { ink, RoundButton, secondary } from "../design/controls";
+import { ink, Pressable, RoundButton, secondary } from "../design/controls";
 import { Icon, type IconName } from "../design/icons";
-import { enter, feedback, pressed } from "../design/motion";
+import { enter, focusRing } from "../design/motion";
 import type { Artifact, SearchHit } from "../protocol/types";
 import { destinations, type Page } from "./Navigation";
 import { relativeTime } from "./discover";
@@ -166,11 +166,12 @@ export function Search(props: {
         ),
       }}
     >
-      <View class="absolute inset-0 bg-black/10" style={enter("searchScrim")} onPress={props.close} />
-      <View
+      <View class="absolute inset-0 bg-black/10" style={enter("searchScrim")} focusStyle={focusRing({ inset: true })} onPress={props.close} />
+      <Pressable
         role="button"
         accessibilityLabel="关闭搜索"
         class="absolute top-0 left-0 right-0 h-4"
+        focusStyle={focusRing({ inset: true })}
         onPress={props.close}
       />
       <View class="w-full max-w-[512px] rounded-[26px] bg-background p-3 shadow-2xl" style={enter("search")}>
@@ -214,12 +215,10 @@ export function Search(props: {
           {matches()
             .slice(start())
             .map((r, i) => (
-              <View
+              <Pressable
                 role="button"
                 accessibilityLabel={"打开" + r.label}
                 onPress={() => run(r)}
-                style={feedback()}
-                activeStyle={pressed()}
                 class={
                   cursor() === i + start()
                     ? "h-12 flex-row items-center gap-2 rounded-xl bg-[#f3f4f5] dark:bg-muted px-1.5"
@@ -242,7 +241,7 @@ export function Search(props: {
                     ) : null}
                   </View>
                 </View>
-              </View>
+              </Pressable>
             ))}
         </Scroll>
       </View>

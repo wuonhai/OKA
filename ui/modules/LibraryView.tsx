@@ -5,9 +5,9 @@ import {
 import { Input, Menu, MenuSeparator } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
 import type { LibraryItem } from "../client/library";
-import { ActionRow, ink, Pill, RoundButton, secondary } from "../design/controls";
+import { ActionRow, ink, Pill, Pressable, RoundButton, secondary } from "../design/controls";
 import { Icon } from "../design/icons";
-import { enter, feedback, pressed, fadeRemoved } from "../design/motion";
+import { enter, feedback, focusRing, pressed, fadeRemoved } from "../design/motion";
 import { FileCard, FileRow, LibraryAction, Mark, MediaTile, mediaKind, menuStyle, sources, type Source } from "./LibraryItems";
 import type { Artifact } from "../protocol/types";
 
@@ -79,12 +79,12 @@ function MediaSwitch(props: { media: boolean; short: boolean; set: (media: boole
       <View class="absolute left-1.5 top-1.5 rounded-full bg-card dark:bg-[#27282a]"
         style={{ width: thumbWidth(), height: props.short ? 32 : 44, translate: position(), pointerEvents: "none" }} />
       {(["文件", "影音内容"] as const).map((label, i) => (
-        <View role="button" accessibilityLabel={label} testID={i ? "library-media" : "library-files"}
+        <Pressable role="button" accessibilityLabel={label} testID={i ? "library-media" : "library-files"}
           accessibilityState={{ selected: !!i === props.media }}
-          class="flex-1 items-center justify-center rounded-full" style={feedback()}
-          activeStyle={pressed()} onPress={() => props.set(!!i)}>
+          class="flex-1 items-center justify-center rounded-full"
+          onPress={() => props.set(!!i)}>
           <Text class="text-[16px] font-bold text-foreground">{label}</Text>
-        </View>
+        </Pressable>
       ))}
     </View>
   );
@@ -288,12 +288,12 @@ export function LibraryView(props: {
   const sourceFilters = () => (
     <View class="flex-row items-center rounded-full bg-muted p-0.5">
       {sources.map(([id, label]) => (
-        <View role="button" accessibilityLabel={label} accessibilityState={{ selected: source() === id }}
+        <Pressable role="button" accessibilityLabel={label} accessibilityState={{ selected: source() === id }}
           class={source() === id ? "h-6 justify-center rounded-full bg-card px-3 shadow-sm" :
             "h-6 justify-center rounded-full px-3 hover:bg-black/5 dark:hover:bg-white/5"}
-          onPress={() => source.set(id)} style={feedback()} activeStyle={pressed()}>
+          onPress={() => source.set(id)}>
           <Text class={source() === id ? "text-[13px] font-semibold text-foreground" : "text-[13px] text-muted-foreground"}>{label}</Text>
-        </View>
+        </Pressable>
       ))}
     </View>
   );
@@ -313,7 +313,7 @@ export function LibraryView(props: {
               <View class="flex-row justify-end pt-3" style={{ height: short() ? 66 : 134 }}>
                 <Menu {...menuStyle()} trigger={
                   <View accessibilityLabel="资源库选项" class="size-12 items-center justify-center rounded-full bg-black/5 dark:bg-[#343438]"
-                    style={feedback()} activeStyle={pressed()}>
+                    style={feedback()} activeStyle={pressed()} focusStyle={focusRing()}>
                     <Icon name="dotsH" color={ink()} size={27} strokeWidth={3.2} />
                   </View>
                 }>
@@ -351,11 +351,11 @@ export function LibraryView(props: {
               <View class="h-9 flex-row items-center gap-2">
                 {opened() ? <RoundButton icon="chevronLeft" label="返回空间" onPress={back} filled /> : null}
                 {splitHeader() && !opened() ? (
-                  <View class="flex-1 flex-row items-center gap-1" role="button" accessibilityLabel="文件分类"
-                    style={feedback()} activeStyle={pressed()} onPress={props.onPanel}>
+                  <Pressable class="flex-1 flex-row items-center gap-1" role="button" accessibilityLabel="文件分类"
+                    onPress={props.onPanel}>
                     <Text class="shrink text-[32px] font-bold leading-9 text-foreground" style={{ numberOfLines: 1 }}>{heading()}</Text>
                     <Icon name="chevronDown" color={secondary()} size={16} />
-                  </View>
+                  </Pressable>
                 ) : (
                   <Text class="flex-1 text-[32px] font-bold leading-9 text-foreground" style={{ numberOfLines: 1 }}>{heading()}</Text>
                 )}
@@ -364,11 +364,10 @@ export function LibraryView(props: {
                 <RoundButton icon="sort" label="排序" onPress={() => popup.set("sort")} filled />
                 {!select() && mode() !== "all" && !opened() ? (
                   contentWidth() < 460 ? (
-                    <View role="button" accessibilityLabel={"创建" + category()[1]} onPress={onAdd}
-                      class="size-9 items-center justify-center rounded-full bg-primary hover:opacity-85"
-                      style={feedback()} activeStyle={pressed()}>
+                    <Pressable role="button" accessibilityLabel={"创建" + category()[1]} onPress={onAdd}
+                      class="size-9 items-center justify-center rounded-full bg-primary hover:opacity-85">
                       <Icon name="plus" size={21} color="#fff" />
-                    </View>
+                    </Pressable>
                   ) : <Pill icon="plus" label={"创建" + category()[1]} onPress={onAdd} primary />
                 ) : null}
               </View>
@@ -403,9 +402,9 @@ export function LibraryView(props: {
             ) : isSpaces() ? (
               <View class="flex-row flex-wrap gap-5">
                 {visibleSpaces().map((space) => (
-                  <View role="button" accessibilityLabel={space.name} class="h-24 flex-row items-center gap-3 rounded-[18px] border border-border bg-card px-4 hover:bg-muted"
-                    style={{ ...feedback(), width: props.compact ? contentWidth() : cardWidth() }}
-                    activeStyle={pressed()} onPress={() => {
+                  <Pressable role="button" accessibilityLabel={space.name} class="h-24 flex-row items-center gap-3 rounded-[18px] border border-border bg-card px-4 hover:bg-muted"
+                    style={{ width: props.compact ? contentWidth() : cardWidth() }}
+                    onPress={() => {
                       if (select()) return toggle(space.id);
                       props.search.set("");
                       active.set(space.id);
@@ -415,7 +414,7 @@ export function LibraryView(props: {
                       <Text class="text-base font-semibold text-foreground" style={{ numberOfLines: 1 }}>{space.name}</Text>
                       <Text class="text-sm text-muted-foreground">{props.store.library().filter((f) => space.ids.includes(f.id)).length} 个文件</Text>
                     </View>
-                  </View>
+                  </Pressable>
                 ))}
               </View>
             ) : props.compact && !media() ? files().map((item) => <FileRow {...itemProps(item)} />) : (
@@ -445,7 +444,7 @@ export function LibraryView(props: {
       </View>
       {popup() ? (
         <View class="absolute inset-0 items-center justify-center p-3">
-          <View class="absolute inset-0 bg-black/10" style={enter("scrim")} onPress={dismiss} />
+          <View class="absolute inset-0 bg-black/10" style={enter("scrim")} onPress={dismiss} focusStyle={focusRing({ inset: true })} />
           {popup() === "sort" ? (
             <View
               class="absolute top-[92px] w-[196px] gap-1 rounded-2xl bg-card p-2 shadow-lg"
