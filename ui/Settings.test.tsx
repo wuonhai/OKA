@@ -69,3 +69,24 @@ test("窄屏可在设置目录中进入设备并预览配对码", async () => {
   expect(app.texts()).toContain("手动配对码：OKA-7492-3810");
   await app.press("关闭设置");
 });
+
+test("模型配置弹窗中已选模型标签的移除与设为主模型按钮满足 24px 最小触控尺寸", async () => {
+  const app = await open("./App.tsx", { network: {}, width: 1200, height: 900, reducedMotion: true });
+  await app.keyboard.press("mod+,");
+  await app.press("模型中心");
+  await app.press("id:open-byok-modal");
+  await app.waitFor("id:byok-modal");
+  await app.clear("id:byok-model-id");
+  await app.type("id:byok-model-id", "gpt-4.1");
+  await app.press("添加模型");
+  await app.type("id:byok-model-id", "deepseek-reasoner");
+  await app.press("添加模型");
+  const primaryBtn = app.layout("设为主模型 gpt-4.1")!;
+  const removeBtn = app.layout("移除模型 gpt-4.1")!;
+  expect(removeBtn.width).toBe(24);
+  expect(removeBtn.height).toBe(24);
+  expect(primaryBtn.height).toBeGreaterThanOrEqual(24);
+  expect(removeBtn.x).toBeGreaterThanOrEqual(primaryBtn.x + primaryBtn.width + 6);
+  await app.press("移除模型 gpt-4.1");
+  expect(app.layout("移除模型 gpt-4.1")).toBe(null);
+});

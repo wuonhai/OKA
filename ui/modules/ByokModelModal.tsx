@@ -583,8 +583,8 @@ export function ByokModelModal(props: {
                       <View
                         class={
                           isPrimary
-                            ? "flex-row items-center gap-1 rounded-full bg-foreground pl-2.5 pr-1 py-1"
-                            : "flex-row items-center gap-1 rounded-full bg-muted pl-2.5 pr-1 py-1"
+                            ? "flex-row items-center gap-1.5 rounded-full bg-foreground pl-2.5 pr-1 py-0.5"
+                            : "flex-row items-center gap-1.5 rounded-full bg-muted pl-2.5 pr-1 py-0.5"
                         }
                       >
                         <View
@@ -594,7 +594,7 @@ export function ByokModelModal(props: {
                             multiModified.set(true);
                             primaryModelId.set(m.id);
                           }}
-                          class="flex-row items-center gap-1"
+                          class="min-h-6 flex-row items-center gap-1"
                         >
                           <Text
                             class={
@@ -613,7 +613,7 @@ export function ByokModelModal(props: {
                           role="button"
                           accessibilityLabel={"移除模型 " + m.id}
                           onPress={() => removeSelectedModel(m.id)}
-                          class="size-4 items-center justify-center rounded-full hover:opacity-70"
+                          class="size-6 items-center justify-center rounded-full hover:opacity-70"
                         >
                           <Icon name="close" size={10} color={isPrimary ? "#ffffff" : ink()} />
                         </View>
