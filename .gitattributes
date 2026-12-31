@@ -1,0 +1,11 @@
+# GitHub Linguist language detection rules
+crates/**/*.rs linguist-detectable=true
+ui/**/*.ts linguist-detectable=true
+ui/**/*.tsx linguist-detectable=true
+scripts/**/*.ps1 linguist-detectable=true
+scripts/**/*.mjs linguist-detectable=true
+
+# Mark lockfiles, docs, and deployment templates so language stats stay clean
+Cargo.lock linguist-generated=true
+docs/** linguist-documentation=true
+deploy/** linguist-documentation=true
