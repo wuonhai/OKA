@@ -494,7 +494,7 @@ impl TenantDomainView {
                 m.blocks
                     .iter()
                     .map(|b| match b {
-                        MessageBlock::Text { markdown } => (markdown.len() as u64 + 3) / 4,
+                        MessageBlock::Text { markdown } => (markdown.len() as u64).div_ceil(4),
                         _ => 24,
                     })
                     .sum::<u64>()
@@ -1130,11 +1130,10 @@ impl HostPool {
         if let Some(a) = map.get(channel_key) {
             return Some(Arc::clone(a));
         }
-        if let Some((prefix, _)) = channel_key.split_once(':') {
-            if let Some(a) = map.get(prefix) {
+        if let Some((prefix, _)) = channel_key.split_once(':')
+            && let Some(a) = map.get(prefix) {
                 return Some(Arc::clone(a));
             }
-        }
         None
     }
 
@@ -1288,13 +1287,11 @@ impl HostPool {
 
                 let mut vaulted_keys = FxHashMap::default();
                 for name in SqliteVault::list_names(tx)? {
-                    if let Some(pid) = name.strip_prefix(VAULT_PROVIDER_KEY_PREFIX) {
-                        if let Ok(Some(bytes)) = SqliteVault::get(tx, &vault_cipher_tx, &name) {
-                            if let Ok(s) = String::from_utf8(bytes) {
+                    if let Some(pid) = name.strip_prefix(VAULT_PROVIDER_KEY_PREFIX)
+                        && let Ok(Some(bytes)) = SqliteVault::get(tx, &vault_cipher_tx, &name)
+                            && let Ok(s) = String::from_utf8(bytes) {
                                 vaulted_keys.insert(pid.to_string(), s);
                             }
-                        }
-                    }
                 }
 
                 let stale_upload_ids = crate::workspace_db::cleanup_stale_uploads(
@@ -1358,8 +1355,8 @@ impl HostPool {
                     };
                     crate::workspace_db::save_chat_decision(tx, &card)?;
                     loaded_domain.decisions.push(card);
-                    if let Some(ref tkey) = task_str {
-                        if let Some(tsum) = loaded_domain.tasks.iter_mut().find(|t| &t.task_id == tkey) {
+                    if let Some(ref tkey) = task_str
+                        && let Some(tsum) = loaded_domain.tasks.iter_mut().find(|t| &t.task_id == tkey) {
                             tsum.state = TaskState::WaitingDecision;
                             tsum.step_label = "waiting_decision".into();
                             tsum.updated_at = open_ts;
@@ -1370,7 +1367,6 @@ impl HostPool {
                                 parent_or_self.map(|p| p.0),
                             )?;
                         }
-                    }
                 }
                 Ok((
                     last_seq as u64,
@@ -1425,7 +1421,7 @@ impl HostPool {
         let loaded_deny_network = loaded_domain
             .as_ref()
             .and_then(|d| d.sandbox.as_ref())
-            .map_or(true, |s| s.deny_network);
+            .is_none_or(|s| s.deny_network);
         let active_agent_cfg = build_agent_config_with_sandbox(
             &effective_routing,
             &merged_providers,
@@ -1639,9 +1635,9 @@ impl HostPool {
                     |r| r.get(0),
                 )
                 .optional()?;
-            if let Some(b) = del_blob {
-                if let Ok((_, raw)) = decode_raw_envelope(&b) {
-                    if let Ok(mut deleted) = serde_json::from_slice::<Vec<String>>(&raw) {
+            if let Some(b) = del_blob
+                && let Ok((_, raw)) = decode_raw_envelope(&b)
+                    && let Ok(mut deleted) = serde_json::from_slice::<Vec<String>>(&raw) {
                         let before = deleted.len();
                         deleted.retain(|d| d != &pid);
                         if deleted.len() != before {
@@ -1655,8 +1651,6 @@ impl HostPool {
                             )?;
                         }
                     }
-                }
-            }
             Ok(())
         })
         .await

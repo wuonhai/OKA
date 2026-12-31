@@ -382,11 +382,10 @@ pub fn sanitize_env(
         if is_secret {
             continue;
         }
-        if mode == SandboxMode::Restricted {
-            if !SAFE_ENV_KEYS.iter().any(|s| *s == upper) {
+        if mode == SandboxMode::Restricted
+            && !SAFE_ENV_KEYS.iter().any(|s| *s == upper) {
                 continue;
             }
-        }
         out.push((k, v));
     }
     out

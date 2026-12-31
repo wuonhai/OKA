@@ -24,15 +24,14 @@ async fn main() {
             let mut cursor = 0u64;
             let mut received = 0usize;
             while cursor < frames as u64 {
-                if let ReplayResult::Frames(batch) = r.replay_after(cursor) {
-                    if !batch.is_empty() {
+                if let ReplayResult::Frames(batch) = r.replay_after(cursor)
+                    && !batch.is_empty() {
                         for f in batch {
                             cursor = cursor.max(f.seq);
                             received += 1;
                         }
                         continue;
                     }
-                }
                 r.notified().await;
             }
             r.remove_subscriber();

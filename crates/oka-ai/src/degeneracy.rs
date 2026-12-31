@@ -80,7 +80,7 @@ impl ReasoningLoopDetector {
                 let a_start = n - (repeats + 1) * p;
                 let a_end = a_start + p;
                 let b_start = n - p;
-                if &buf[a_start..a_end] == &buf[b_start..n] {
+                if buf[a_start..a_end] == buf[b_start..n] {
                     repeats += 1;
                 } else {
                     break;

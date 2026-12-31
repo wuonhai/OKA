@@ -641,12 +641,11 @@ async fn governor_full_production_closed_loop_eval_router_shard_report_slot_and_
             })
             .await
             .unwrap();
-        if let Some(t) = tickets.first() {
-            if t.stage() == TicketStage::Ended && tenant.active_worker_slots() == 0 {
+        if let Some(t) = tickets.first()
+            && t.stage() == TicketStage::Ended && tenant.active_worker_slots() == 0 {
                 completed_ticket = Some(t.clone());
                 break;
             }
-        }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     let ticket = completed_ticket.expect("ticket must reach Ended with worker slot released");
@@ -1296,12 +1295,11 @@ async fn governor_stop_race_queued_followup_slot_preservation_and_real_provider_
             })
             .await
             .unwrap();
-        if let Some(t) = t2 {
-            if t.stage() == TicketStage::Ended && tenant.active_worker_slots() == 0 {
+        if let Some(t) = t2
+            && t.stage() == TicketStage::Ended && tenant.active_worker_slots() == 0 {
                 t2_done = Some(t);
                 break;
             }
-        }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     let t2 = t2_done.expect("ticket 2 must finish after turn 2 completes and release slot");

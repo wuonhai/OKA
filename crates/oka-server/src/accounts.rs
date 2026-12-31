@@ -552,12 +552,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_workspace ON accounts(workspace_i
 
 impl SqliteAccountStore {
     pub fn open(path: &Path) -> Result<Self, AccountError> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| AccountError::Backend(e.to_string()))?;
             }
-        }
         let conn = Connection::open(path).map_err(|e| AccountError::Backend(e.to_string()))?;
         conn.execute_batch(SQLITE_ACCOUNTS_DDL)
             .map_err(|e| AccountError::Backend(e.to_string()))?;

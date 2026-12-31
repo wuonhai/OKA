@@ -748,11 +748,10 @@ mod tests {
         let wait_for = |h: &WatchHandle, pred: &dyn Fn(&WatchEvent) -> bool| -> WatchEvent {
             let deadline = std::time::Instant::now() + Duration::from_secs(2);
             while std::time::Instant::now() < deadline {
-                if let Some(ev) = h.recv_timeout(Duration::from_millis(40)) {
-                    if pred(&ev) {
+                if let Some(ev) = h.recv_timeout(Duration::from_millis(40))
+                    && pred(&ev) {
                         return ev;
                     }
-                }
             }
             panic!("timed out waiting for expected watch event");
         };
@@ -934,8 +933,8 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         let mut saw_big_rename = false;
         while std::time::Instant::now() < deadline {
-            if let Some(ev) = h.recv_timeout(Duration::from_millis(40)) {
-                if ev.rel_path == "big_after.bin"
+            if let Some(ev) = h.recv_timeout(Duration::from_millis(40))
+                && ev.rel_path == "big_after.bin"
                     && ev.kind
                         == (WatchEventKind::Renamed {
                             from: "big_before.bin".into(),
@@ -944,7 +943,6 @@ mod tests {
                     saw_big_rename = true;
                     break;
                 }
-            }
         }
         assert!(saw_big_rename, "large >1 MiB file rename must emit WatchEventKind::Renamed");
 

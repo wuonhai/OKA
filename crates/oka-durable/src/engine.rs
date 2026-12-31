@@ -213,12 +213,11 @@ impl DurableEngine {
                         let tr = &entries[i];
                         let mut kept_blocks: SmallVec<[CanonicalBlock; 4]> = SmallVec::new();
                         for blk in &tr.canonical.blocks {
-                            if let CanonicalBlock::ToolResult { call_id, .. } = blk {
-                                if expected_ids.contains(call_id) && satisfied.insert(call_id.clone())
+                            if let CanonicalBlock::ToolResult { call_id, .. } = blk
+                                && expected_ids.contains(call_id) && satisfied.insert(call_id.clone())
                                 {
                                     kept_blocks.push(blk.clone());
                                 }
-                            }
                         }
                         if !kept_blocks.is_empty() {
                             let mut cloned = tr.clone();
@@ -265,8 +264,8 @@ impl DurableEngine {
                     i += 1;
                 }
                 EntryKind::User => {
-                    if let Some(prev) = out.last_mut() {
-                        if prev.kind == EntryKind::User {
+                    if let Some(prev) = out.last_mut()
+                        && prev.kind == EntryKind::User {
                             // Merge consecutive user entries into one turn.
                             let prev_text = extract_text_blocks(&prev.canonical.blocks);
                             let cur_text = extract_text_blocks(&entry.canonical.blocks);
@@ -290,7 +289,6 @@ impl DurableEngine {
                             i += 1;
                             continue;
                         }
-                    }
                     out.push(entry.clone());
                     i += 1;
                 }
@@ -431,14 +429,13 @@ impl DurableEngine {
             .get_conversation(draft.conversation_id)?
             .ok_or(DurableError::ConversationNotFound(draft.conversation_id))?;
 
-        if let Some(key) = draft.idempotency_key.as_deref() {
-            if let Some(existing) = tx.find_inbox_by_key(draft.conversation_id, key)? {
+        if let Some(key) = draft.idempotency_key.as_deref()
+            && let Some(existing) = tx.find_inbox_by_key(draft.conversation_id, key)? {
                 return Ok(SubmitResult::Duplicate {
                     task_id: existing.task_id,
                     inbox_id: Some(existing.id),
                 });
             }
-        }
 
         let live = tx.live_tasks_for_conversation(draft.conversation_id)?;
         let busy = live.iter().any(|t| t.kind == TaskKind::Generation && !t.background);
@@ -1862,11 +1859,10 @@ impl DurableEngine {
         }
 
         // O(1) indexed memo completion update only when parent actually created memos.
-        if (pflags & TASK_FLAG_HAS_MEMOS) != 0 {
-            if let TaskOutcome::Completed { result_bytes } = outcome {
+        if (pflags & TASK_FLAG_HAS_MEMOS) != 0
+            && let TaskOutcome::Completed { result_bytes } = outcome {
                 let _ = tx.set_memo_result_for_child(owner_id, child_id, result_bytes)?;
             }
-        }
 
         // Fast exit: for non-CodeMode parents, if any sibling is still live we NEVER
         // need to read or deserialize the parent's `state_blob`!

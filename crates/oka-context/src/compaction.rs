@@ -109,8 +109,7 @@ pub fn plan_l2_prune(entries: &[CanonicalEntry], settings: &CompactionSettings) 
                 output_bytes,
                 ..
             } = block
-            {
-                if output_bytes.len() > settings.l2_tool_result_max_bytes {
+                && output_bytes.len() > settings.l2_tool_result_max_bytes {
                     items.push(L2PruneItem {
                         entry_id: entry.id,
                         call_id: call_id.to_string(),
@@ -118,7 +117,6 @@ pub fn plan_l2_prune(entries: &[CanonicalEntry], settings: &CompactionSettings) 
                         target_bytes: settings.l2_tool_result_max_bytes,
                     });
                 }
-            }
         }
     }
     L2PrunePlan { items }

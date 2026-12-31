@@ -12,11 +12,10 @@ fn resolve_or_init_master_secret(cfg: &AppConfig) -> Vec<u8> {
         return secret.as_bytes().to_vec();
     }
     let key_path = cfg.data_dir.join(".oka_master_key");
-    if let Ok(bytes) = std::fs::read(&key_path) {
-        if bytes.len() >= 32 {
+    if let Ok(bytes) = std::fs::read(&key_path)
+        && bytes.len() >= 32 {
             return bytes;
         }
-    }
     let _ = std::fs::create_dir_all(&cfg.data_dir);
     let mut key = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut key);

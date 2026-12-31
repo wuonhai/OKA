@@ -26,17 +26,14 @@ fn build_worker() -> PathBuf {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     for line in stdout.lines() {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-            if v.get("target")
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line)
+            && v.get("target")
                 .and_then(|t| t.get("name"))
                 .and_then(|n| n.as_str())
                 == Some("codemode_kill_worker")
-            {
-                if let Some(exe) = v.get("executable").and_then(|e| e.as_str()) {
+                && let Some(exe) = v.get("executable").and_then(|e| e.as_str()) {
                     return PathBuf::from(exe);
                 }
-            }
-        }
     }
     panic!("could not locate codemode_kill_worker executable in cargo JSON output");
 }

@@ -10,7 +10,7 @@ pub fn estimate_tokens(text: &str) -> usize {
     if text.is_empty() {
         return 0;
     }
-    (text.len() + 3) / 4
+    text.len().div_ceil(4)
 }
 
 /// Budget parameters for tail `<system-reminder>` assembly.

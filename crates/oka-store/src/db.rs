@@ -259,11 +259,10 @@ pub struct WorkspaceDb {
 impl WorkspaceDb {
     pub fn open_file(path: impl AsRef<Path>, cfg: &DbConfig) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
             }
-        }
         let conn = Connection::open(&path)?;
         Self::init_conn(conn, Some(path), cfg)
     }

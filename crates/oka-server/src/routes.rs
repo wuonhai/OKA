@@ -749,11 +749,10 @@ async fn sse_events(
                 .collect(),
         };
         let mut v = serde_json::to_value(hello).unwrap_or_else(|_| json!({}));
-        if resync_required {
-            if let Some(obj) = v.get_mut("payload").and_then(|p| p.as_object_mut()) {
+        if resync_required
+            && let Some(obj) = v.get_mut("payload").and_then(|p| p.as_object_mut()) {
                 obj.insert("resyncRequired".into(), json!(true));
             }
-        }
         v.to_string()
     };
 
@@ -775,8 +774,8 @@ async fn sse_events(
                 if let ReplayResult::Frames(frames) = ring.replay_after(last) {
                     for f in frames {
                         last = last.max(f.seq);
-                        if let Some(data) = extract_sse_data(&f.bytes) {
-                            if tx
+                        if let Some(data) = extract_sse_data(&f.bytes)
+                            && tx
                                 .send(Ok(Event::default()
                                     .event("oka")
                                     .id(f.seq.to_string())
@@ -785,7 +784,6 @@ async fn sse_events(
                             {
                                 return;
                             }
-                        }
                     }
                 }
             }
@@ -921,9 +919,9 @@ async fn issue_embed_token(
         )
             .into_response());
     }
-    if pool.server_mode == ServerMode::Server {
-        if let Some(auth) = issuer_auth {
-            if auth.role == AccountRole::Admin {
+    if pool.server_mode == ServerMode::Server
+        && let Some(auth) = issuer_auth
+            && auth.role == AccountRole::Admin {
                 if req.scopes.iter().any(|s| s == "admin") {
                     return Err((
                         StatusCode::FORBIDDEN,
@@ -937,19 +935,15 @@ async fn issue_embed_token(
                         .get_account_by_workspace(&target_ws)
                         .await
                         .map_err(account_error_response)?
-                    {
-                        if target_acc.role != AccountRole::User {
+                        && target_acc.role != AccountRole::User {
                             return Err((
                                 StatusCode::FORBIDDEN,
                                 Json(json!({ "error": "admin cannot issue embed tokens for owner or admin workspaces", "code": "FORBIDDEN" })),
                             )
                                 .into_response());
                         }
-                    }
                 }
             }
-        }
-    }
     let expires_at_ms = now_ms() + req.ttl_sec.max(10) * 1000;
     let claims = EmbedTokenClaims {
         workspace_id: req.workspace_id,
@@ -987,13 +981,11 @@ fn canonicalize_download_ticket_path(raw: &str) -> Option<String> {
         if docs_engine::is_safe_id(id) {
             return Some(format!("/v1/uploads/{id}"));
         }
-    } else if let Some(rest) = trimmed.strip_prefix("/v1/artifacts/") {
-        if let Some(id) = rest.strip_suffix("/download") {
-            if docs_engine::is_safe_id(id) {
+    } else if let Some(rest) = trimmed.strip_prefix("/v1/artifacts/")
+        && let Some(id) = rest.strip_suffix("/download")
+            && docs_engine::is_safe_id(id) {
                 return Some(format!("/v1/artifacts/{id}/download"));
             }
-        }
-    }
     None
 }
 
@@ -1360,11 +1352,10 @@ async fn search_chat(
         .messages
         .iter()
         .filter(|m| {
-            if let Some(ref req_tid) = tid_filter {
-                if m.thread_id.as_deref().unwrap_or(MAIN_THREAD_ID) != req_tid.as_str() {
+            if let Some(ref req_tid) = tid_filter
+                && m.thread_id.as_deref().unwrap_or(MAIN_THREAD_ID) != req_tid.as_str() {
                     return false;
                 }
-            }
             needle.is_empty()
                 || m.blocks.iter().any(|b| match b {
                     MessageBlock::Text { markdown } => markdown.to_ascii_lowercase().contains(&needle),
@@ -1837,14 +1828,13 @@ async fn send_chat(
         resolved
     };
 
-    if pool.server_mode == ServerMode::Server {
-        if let (Some(store), Some(aid)) = (pool.account_store(), auth.account_id.as_deref()) {
+    if pool.server_mode == ServerMode::Server
+        && let (Some(store), Some(aid)) = (pool.account_store(), auth.account_id.as_deref()) {
             store
                 .check_quota(aid)
                 .await
                 .map_err(account_error_response)?;
         }
-    }
 
     let conv_id = pool
         .ensure_thread_conversation(&tenant, &thread_id)
@@ -1913,15 +1903,14 @@ async fn send_chat(
     };
 
     let mut assembled_prompt = String::new();
-    if let Some(ref quote) = reply_quote {
-        if !quote.trim().is_empty() {
+    if let Some(ref quote) = reply_quote
+        && !quote.trim().is_empty() {
             assembled_prompt.push_str(&format!(
                 "[Replying to message {}]\n{}\n\n",
                 req.reply_to_id.as_deref().unwrap_or(""),
                 quote.trim()
             ));
         }
-    }
     assembled_prompt.push_str(&req.text);
     assembled_prompt.push_str(&attachment_context);
     assembled_prompt.push_str(&format_context_refs_prompt(&req.context_refs));
@@ -2270,15 +2259,14 @@ async fn stop_chat(
             if !dom.threads.iter().any(|t| t.id == *tid) {
                 return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "thread not found" }))).into_response());
             }
-            if let Some(ref task_id) = req.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if dom.task_threads.get(*task_id).map(String::as_str) != Some(*tid) {
+            if let Some(task_id) = req.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && dom.task_threads.get(task_id).map(String::as_str) != Some(*tid) {
                     return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "task not found in thread" }))).into_response());
                 }
-            }
             tid.to_string()
-        } else if let Some(ref task_id) = req.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        } else if let Some(task_id) = req.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             dom.task_threads
-                .get(*task_id)
+                .get(task_id)
                 .cloned()
                 .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({ "error": "task not found" }))).into_response())?
         } else {
@@ -2355,8 +2343,8 @@ async fn stop_chat(
                 }
             }
         }
-        if let Some(ref ft) = filter_task_id {
-            if let Some(num) = ft.strip_prefix("task_").and_then(|s| s.parse::<u64>().ok()) {
+        if let Some(ref ft) = filter_task_id
+            && let Some(num) = ft.strip_prefix("task_").and_then(|s| s.parse::<u64>().ok()) {
                 let dt = oka_store::TaskId(num);
                 dom.canceled_tasks.insert(num);
                 tenant.release_quota_task(dt);
@@ -2365,7 +2353,6 @@ async fn stop_chat(
                     tenant.release_worker_slot(ticket_id);
                 }
             }
-        }
 
         let mut c_tasks = Vec::new();
         for t in &mut dom.tasks {
@@ -2504,12 +2491,11 @@ async fn reset_chat(
         .tenant_tx(&tenant, move |tx, counters, _| {
             {
                 let mut dtx = SqliteDurableTx::new(tx, counters);
-                if let Ok(Some(mut conv)) = dtx.get_conversation(main_conv_id) {
-                    if let Ok(Some(latest)) = dtx.latest_entry_id(main_conv_id) {
+                if let Ok(Some(mut conv)) = dtx.get_conversation(main_conv_id)
+                    && let Ok(Some(latest)) = dtx.latest_entry_id(main_conv_id) {
                         conv.active_head_entry_id = Some(oka_store::EntryId(latest.0 + 1));
                         let _ = dtx.save_conversation(&conv);
                     }
-                }
             }
             workspace_db::clear_thread_chat(tx, MAIN_THREAD_ID)
         })
@@ -2809,15 +2795,14 @@ async fn resolve_decision(
             )
                 .into_response());
         }
-        if let Some(ref oid) = opt_id {
-            if !card.options.iter().any(|o| &o.id == oid) {
+        if let Some(ref oid) = opt_id
+            && !card.options.iter().any(|o| &o.id == oid) {
                 return Err((
                     StatusCode::BAD_REQUEST,
                     Json(json!({ "error": format!("unknown optionId `{oid}`"), "code": "INVALID_OPTION" })),
                 )
                     .into_response());
             }
-        }
         if opt_id.is_none() && custom_text.is_none() {
             return Err((
                 StatusCode::BAD_REQUEST,
@@ -5184,12 +5169,11 @@ async fn governor_report(
                 *gov_err_w.lock().expect("gov err lock") = Some(e);
                 return Err(oka_store::StoreError::Conflict("governor_report_error".into()));
             }
-            if let Some(cause) = explicit_end {
-                if let Err(e) = GovernorEngine::complete_ticket(&mut gtx, tid, cause, ts) {
+            if let Some(cause) = explicit_end
+                && let Err(e) = GovernorEngine::complete_ticket(&mut gtx, tid, cause, ts) {
                     *gov_err_w.lock().expect("gov err lock") = Some(e);
                     return Err(oka_store::StoreError::Conflict("governor_complete_error".into()));
                 }
-            }
             let snap = gtx.get_ticket(tid);
             gtx.finish()?;
             Ok(snap)

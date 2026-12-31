@@ -575,11 +575,10 @@ pub fn compute_next_run_at_tz(
             let t = parse_hhmm_strict(expr)?;
             let mut date = base_local.date_naive();
             for _ in 0..=4 {
-                if let Some(ts) = resolve_local_ts(tz, date, t) {
-                    if ts > now_ms {
+                if let Some(ts) = resolve_local_ts(tz, date, t)
+                    && ts > now_ms {
                         return Ok(Some(ts));
                     }
-                }
                 date = date.succ_opt().ok_or("date overflow")?;
             }
             Err("could not resolve next daily run".into())
@@ -591,13 +590,11 @@ pub fn compute_next_run_at_tz(
                 if matches!(
                     date.weekday(),
                     Weekday::Mon | Weekday::Tue | Weekday::Wed | Weekday::Thu | Weekday::Fri
-                ) {
-                    if let Some(ts) = resolve_local_ts(tz, date, t) {
-                        if ts > now_ms {
+                )
+                    && let Some(ts) = resolve_local_ts(tz, date, t)
+                        && ts > now_ms {
                             return Ok(Some(ts));
                         }
-                    }
-                }
                 date = date.succ_opt().ok_or("date overflow")?;
             }
             Err("could not resolve next weekday run".into())
@@ -614,13 +611,11 @@ pub fn compute_next_run_at_tz(
             let t = parse_hhmm_strict(parts[1])?;
             let mut date = base_local.date_naive();
             for _ in 0..=21 {
-                if date.weekday() == target_wd {
-                    if let Some(ts) = resolve_local_ts(tz, date, t) {
-                        if ts > now_ms {
+                if date.weekday() == target_wd
+                    && let Some(ts) = resolve_local_ts(tz, date, t)
+                        && ts > now_ms {
                             return Ok(Some(ts));
                         }
-                    }
-                }
                 date = date.succ_opt().ok_or("date overflow")?;
             }
             Err("could not resolve next weekly run".into())
@@ -650,13 +645,11 @@ pub fn compute_next_run_at_tz(
                 let total_m = (start_month - 1) + m_off;
                 let y = start_year + total_m.div_euclid(12);
                 let m = (total_m.rem_euclid(12) + 1) as u32;
-                if let Some(date) = NaiveDate::from_ymd_opt(y, m, day) {
-                    if let Some(ts) = resolve_local_ts(tz, date, t) {
-                        if ts > now_ms {
+                if let Some(date) = NaiveDate::from_ymd_opt(y, m, day)
+                    && let Some(ts) = resolve_local_ts(tz, date, t)
+                        && ts > now_ms {
                             return Ok(Some(ts));
                         }
-                    }
-                }
             }
             Err("could not resolve next monthly run".into())
         }
@@ -925,13 +918,11 @@ impl CronSpec {
                     if !self.minutes.matches(m) {
                         continue;
                     }
-                    if let Some(time) = NaiveTime::from_hms_opt(h, m, 0) {
-                        if let Some(ts) = resolve_local_ts(tz, date, time) {
-                            if ts > now_ms {
+                    if let Some(time) = NaiveTime::from_hms_opt(h, m, 0)
+                        && let Some(ts) = resolve_local_ts(tz, date, time)
+                            && ts > now_ms {
                                 return Ok(Some(ts));
                             }
-                        }
-                    }
                 }
             }
             date = date.succ_opt().ok_or("date overflow")?;
@@ -1318,42 +1309,35 @@ fn commit_outbox_outcomes(
             OutboxDeliveryResult::Delivered => {
                 if GovernorEngine::outbox_mark_sent(&mut gtx, id).is_ok() {
                     sent += 1;
-                    if let Some(tid) = ticket_id {
-                        if let Some(mut ticket) = gtx.get_ticket(tid) {
-                            if ticket.delivery_failed {
+                    if let Some(tid) = ticket_id
+                        && let Some(mut ticket) = gtx.get_ticket(tid)
+                            && ticket.delivery_failed {
                                 ticket.delivery_failed = false;
                                 ticket.updated_at = now_ms;
                                 gtx.save_ticket(ticket);
                             }
-                        }
-                    }
                 }
             }
             OutboxDeliveryResult::RetryableError(err) => {
                 let _ = GovernorEngine::outbox_mark_failed(&mut gtx, id, err, false, now_ms);
-                if let (Some(tid), Some(rec)) = (ticket_id, gtx.get_outbox(id)) {
-                    if rec.attempts >= 3 {
-                        if let Some(mut ticket) = gtx.get_ticket(tid) {
-                            if ticket.open {
+                if let (Some(tid), Some(rec)) = (ticket_id, gtx.get_outbox(id))
+                    && rec.attempts >= 3
+                        && let Some(mut ticket) = gtx.get_ticket(tid)
+                            && ticket.open {
                                 ticket.delivery_failed = true;
                                 ticket.updated_at = now_ms;
                                 gtx.save_ticket(ticket);
                             }
-                        }
-                    }
-                }
             }
             OutboxDeliveryResult::PermanentGone(err) => {
                 let _ = GovernorEngine::outbox_mark_failed(&mut gtx, id, err, true, now_ms);
-                if let Some(tid) = ticket_id {
-                    if let Some(mut ticket) = gtx.get_ticket(tid) {
-                        if ticket.open {
+                if let Some(tid) = ticket_id
+                    && let Some(mut ticket) = gtx.get_ticket(tid)
+                        && ticket.open {
                             ticket.delivery_failed = true;
                             ticket.updated_at = now_ms;
                             gtx.save_ticket(ticket);
                         }
-                    }
-                }
             }
         }
     }

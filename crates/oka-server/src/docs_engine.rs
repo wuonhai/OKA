@@ -445,6 +445,7 @@ fn format_calamine_cell(cell: &Data) -> String {
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn parse_spreadsheet_sheet(
     bytes: &[u8],
     sheet_index: usize,
@@ -491,9 +492,9 @@ fn parse_spreadsheet_sheet(
                 formula_errors.push(format!("{}{}: {err}", col_to_a1(abs_c), abs_r + 1));
             }
             let mut txt = format_calamine_cell(cell);
-            if let Some(ref f_range) = formula_range {
-                if let Some(f_str) = f_range.get_value((abs_r as u32, abs_c as u32)) {
-                    if !f_str.is_empty() {
+            if let Some(ref f_range) = formula_range
+                && let Some(f_str) = f_range.get_value((abs_r as u32, abs_c as u32))
+                    && !f_str.is_empty() {
                         let full_f = if f_str.starts_with('=') {
                             f_str.clone()
                         } else {
@@ -505,8 +506,6 @@ fn parse_spreadsheet_sheet(
                             txt = full_f;
                         }
                     }
-                }
-            }
             row_vals.push(txt);
         }
         raw_grid.push(row_vals);
@@ -539,6 +538,7 @@ fn col_to_a1(mut col: usize) -> String {
     out.chars().rev().collect()
 }
 
+#[allow(clippy::type_complexity)]
 fn parse_csv_or_tsv(bytes: &[u8], delim: char, offset: usize, limit: usize) -> Result<(Vec<String>, Vec<Vec<String>>, usize), String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| "CSV/TSV file is not valid UTF-8".to_string())?;
@@ -803,11 +803,10 @@ fn render_markdown_table(rows: &[Vec<String>]) -> String {
 pub fn extract_pdf_pages(bytes: &[u8]) -> Result<(u32, Vec<String>), String> {
     let mut doc =
         lopdf::Document::load_mem(bytes).map_err(|e| format!("corrupt PDF document: {e}"))?;
-    if doc.is_encrypted() {
-        if doc.decrypt("").is_err() {
+    if doc.is_encrypted()
+        && doc.decrypt("").is_err() {
             return Err("encrypted PDF requires password".into());
         }
-    }
     let page_map = doc.get_pages();
     let page_count = page_map.len() as u32;
     let mut pages = Vec::with_capacity(page_map.len());
@@ -2079,11 +2078,10 @@ fn load_system_pdf_font() -> Option<KrillaFont> {
     PDF_FONT_CACHE
         .get_or_init(|| {
             let mut candidates: Vec<PathBuf> = Vec::new();
-            if let Ok(env_p) = std::env::var("OKA_PDF_FONT_PATH") {
-                if !env_p.trim().is_empty() {
+            if let Ok(env_p) = std::env::var("OKA_PDF_FONT_PATH")
+                && !env_p.trim().is_empty() {
                     candidates.push(PathBuf::from(env_p));
                 }
-            }
             candidates.extend([
                 PathBuf::from(r"C:\Windows\Fonts\msyh.ttc"),
                 PathBuf::from(r"C:\Windows\Fonts\simhei.ttf"),
@@ -2100,11 +2098,10 @@ fn load_system_pdf_font() -> Option<KrillaFont> {
                 PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
             ]);
             for path in candidates {
-                if let Ok(bytes) = std::fs::read(&path) {
-                    if let Some(font) = KrillaFont::new(Arc::new(bytes).into(), 0) {
+                if let Ok(bytes) = std::fs::read(&path)
+                    && let Some(font) = KrillaFont::new(Arc::new(bytes).into(), 0) {
                         return Some(font);
                     }
-                }
             }
             None
         })

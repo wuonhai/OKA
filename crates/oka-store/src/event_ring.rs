@@ -185,11 +185,10 @@ impl EventRingHub {
 
     pub fn release_if_empty(&self, ws: WorkspaceId) {
         let mut g = self.rings.write().expect("hub write lock");
-        if let Some(ring) = g.get(&ws) {
-            if ring.subscriber_count() == 0 {
+        if let Some(ring) = g.get(&ws)
+            && ring.subscriber_count() == 0 {
                 g.remove(&ws);
             }
-        }
     }
 
     pub fn active_workspace_count(&self) -> usize {
@@ -218,11 +217,10 @@ impl RingSubscription {
 impl Drop for RingSubscription {
     fn drop(&mut self) {
         let remaining = self.ring.remove_subscriber();
-        if remaining == 0 {
-            if let Some(hub) = &self.hub {
+        if remaining == 0
+            && let Some(hub) = &self.hub {
                 hub.release_if_empty(self.ws);
             }
-        }
     }
 }
 

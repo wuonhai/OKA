@@ -257,8 +257,8 @@ fn discover_skills(dirs: &[PathBuf]) -> Vec<SkillInfo> {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "skill".into());
             let mut description = String::new();
-            if let Some(rest) = text.strip_prefix("---") {
-                if let Some(end) = rest.find("---") {
+            if let Some(rest) = text.strip_prefix("---")
+                && let Some(end) = rest.find("---") {
                     for line in rest[..end].lines() {
                         if let Some(v) = line.strip_prefix("name:") {
                             name = v.trim().trim_matches('"').to_string();
@@ -267,7 +267,6 @@ fn discover_skills(dirs: &[PathBuf]) -> Vec<SkillInfo> {
                         }
                     }
                 }
-            }
             out.push(SkillInfo {
                 name,
                 description,
@@ -624,11 +623,10 @@ fn try_read_skill_file(skill_dirs: &[PathBuf], raw_path: &str) -> Option<String>
     let candidate = PathBuf::from(raw_path);
     let canon = fs::canonicalize(&candidate).ok()?;
     for dir in skill_dirs {
-        if let Ok(canon_dir) = fs::canonicalize(dir) {
-            if canon.starts_with(&canon_dir) {
+        if let Ok(canon_dir) = fs::canonicalize(dir)
+            && canon.starts_with(&canon_dir) {
                 return fs::read_to_string(&canon).ok();
             }
-        }
     }
     None
 }
@@ -639,13 +637,11 @@ fn execute_oka_tool(
     args_val: &Value,
 ) -> (String, bool) {
     // Allow read-only access to explicitly configured --skill-dir SKILL.md files.
-    if matches!(tool_name, "read" | "read_file") {
-        if let Some(path) = args_val.get("path").and_then(Value::as_str) {
-            if let Some(content) = try_read_skill_file(&state.cfg.skill_dirs, path) {
+    if matches!(tool_name, "read" | "read_file")
+        && let Some(path) = args_val.get("path").and_then(Value::as_str)
+            && let Some(content) = try_read_skill_file(&state.cfg.skill_dirs, path) {
                 return (content, false);
             }
-        }
-    }
 
     let args_bytes = serde_json::to_vec(args_val).unwrap_or_else(|_| b"{}".to_vec());
     let exec = ToolExecutor {
@@ -1507,13 +1503,12 @@ fn parse_complete_messages(api: ProviderApi, messages: &[Value]) -> Vec<Canonica
                                 }
                             }
                             Some("thinking") => {
-                                if let Some(t) = b.get("thinking").and_then(Value::as_str) {
-                                    if !t.is_empty() {
+                                if let Some(t) = b.get("thinking").and_then(Value::as_str)
+                                    && !t.is_empty() {
                                         blocks.push(CanonicalBlock::Thinking(Bytes::from(
                                             t.to_string(),
                                         )));
                                     }
-                                }
                             }
                             Some("toolCall") => {
                                 let id = b.get("id").and_then(Value::as_str).unwrap_or("tc");
@@ -1560,14 +1555,12 @@ fn parse_complete_messages(api: ProviderApi, messages: &[Value]) -> Vec<Canonica
                     is_error: is_err,
                 };
                 // Coalesce consecutive toolResults for AnthropicMessages
-                if api == ProviderApi::AnthropicMessages {
-                    if let Some(last) = entries.last_mut() {
-                        if last.role == CanonicalRole::ToolResult {
+                if api == ProviderApi::AnthropicMessages
+                    && let Some(last) = entries.last_mut()
+                        && last.role == CanonicalRole::ToolResult {
                             last.blocks.push(blk);
                             continue;
                         }
-                    }
-                }
                 let mut blocks = SmallVec::new();
                 blocks.push(blk);
                 entries.push(CanonicalEntry {

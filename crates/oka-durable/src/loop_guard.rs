@@ -52,22 +52,19 @@ fn normalize_json_for_loop_key(v: &Value) -> Value {
             let trimmed = s.trim();
             if !trimmed.is_empty() && !trimmed.starts_with('+') {
                 let no_leading_zero_int = trimmed == "0" || !trimmed.starts_with('0');
-                if no_leading_zero_int {
-                    if let Ok(u) = trimmed.parse::<u64>() {
+                if no_leading_zero_int
+                    && let Ok(u) = trimmed.parse::<u64>() {
                         return Value::Number(Number::from(u));
                     }
-                }
-                if trimmed.contains('.') {
-                    if let Ok(f) = trimmed.parse::<f64>() {
-                        if f.is_finite()
+                if trimmed.contains('.')
+                    && let Ok(f) = trimmed.parse::<f64>()
+                        && f.is_finite()
                             && f >= 0.0
                             && f.fract() == 0.0
                             && f <= (u64::MAX as f64)
                         {
                             return Value::Number(Number::from(f as u64));
                         }
-                    }
-                }
             }
             Value::String(s.clone())
         }
@@ -91,8 +88,8 @@ pub fn canonical_tool_call_key(name: &str, args: &Value) -> (String, String) {
     let name_lc = name.trim().to_ascii_lowercase();
     let canon_name = canonical_tool_name(&name_lc).to_string();
     let mut norm = normalize_json_for_loop_key(args);
-    if matches!(canon_name.as_str(), "ls" | "grep" | "find") {
-        if let Some(map) = norm.as_object_mut() {
+    if matches!(canon_name.as_str(), "ls" | "grep" | "find")
+        && let Some(map) = norm.as_object_mut() {
             if map.get("path").is_some_and(is_default_root_path) {
                 map.remove("path");
             }
@@ -106,7 +103,6 @@ pub fn canonical_tool_call_key(name: &str, args: &Value) -> (String, String) {
                 map.remove("glob");
             }
         }
-    }
     (canon_name, serde_json::to_string(&norm).unwrap_or_default())
 }
 

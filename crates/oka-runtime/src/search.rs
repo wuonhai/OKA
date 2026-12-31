@@ -231,11 +231,10 @@ pub fn grep_workspace(guard: &FsGuard, req: &GrepRequest) -> Result<GrepResponse
                 if guard.is_denied_rel(&rel) {
                     return WalkState::Continue;
                 }
-                if let Some(g) = glob_filter.as_deref() {
-                    if !glob_matches(g, &rel) {
+                if let Some(g) = glob_filter.as_deref()
+                    && !glob_matches(g, &rel) {
                         return WalkState::Continue;
                     }
-                }
                 files_searched.fetch_add(1, Ordering::Relaxed);
 
                 let _ = searcher.search_path(

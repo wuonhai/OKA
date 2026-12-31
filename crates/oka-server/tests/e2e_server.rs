@@ -729,24 +729,21 @@ async fn http_provider_client_fault_injection_retries_failfast_midstream_and_idl
                 break;
             }
             acc.extend_from_slice(&buf[..n]);
-            if header_end.is_none() {
-                if let Some(pos) = acc.windows(4).position(|w| w == b"\r\n\r\n") {
+            if header_end.is_none()
+                && let Some(pos) = acc.windows(4).position(|w| w == b"\r\n\r\n") {
                     header_end = Some(pos + 4);
                     let hdr = String::from_utf8_lossy(&acc[..pos]);
                     for line in hdr.lines() {
-                        if let Some((k, v)) = line.split_once(':') {
-                            if k.eq_ignore_ascii_case("content-length") {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length") {
                                 content_len = v.trim().parse().unwrap_or(0);
                             }
-                        }
                     }
                 }
-            }
-            if let Some(he) = header_end {
-                if acc.len() >= he + content_len {
+            if let Some(he) = header_end
+                && acc.len() >= he + content_len {
                     break;
                 }
-            }
         }
     }
 
@@ -1047,24 +1044,21 @@ async fn http_provider_client_buffered_retries_midstream_drop_and_empty_stream()
                 break;
             }
             acc.extend_from_slice(&buf[..n]);
-            if header_end.is_none() {
-                if let Some(pos) = acc.windows(4).position(|w| w == b"\r\n\r\n") {
+            if header_end.is_none()
+                && let Some(pos) = acc.windows(4).position(|w| w == b"\r\n\r\n") {
                     header_end = Some(pos + 4);
                     let hdr = String::from_utf8_lossy(&acc[..pos]);
                     for line in hdr.lines() {
-                        if let Some((k, v)) = line.split_once(':') {
-                            if k.eq_ignore_ascii_case("content-length") {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length") {
                                 content_len = v.trim().parse().unwrap_or(0);
                             }
-                        }
                     }
                 }
-            }
-            if let Some(he) = header_end {
-                if acc.len() >= he + content_len {
+            if let Some(he) = header_end
+                && acc.len() >= he + content_len {
                     break;
                 }
-            }
         }
     }
 
@@ -1239,18 +1233,17 @@ async fn split_orchestrator_routes_planner_and_executor_to_distinct_servers() {
         Router,
     };
     use std::sync::Mutex;
+    type CapturedRequests = Arc<Mutex<Vec<(Option<String>, serde_json::Value)>>>;
 
-    let planner_hits: Arc<Mutex<Vec<(Option<String>, serde_json::Value)>>> =
-        Arc::new(Mutex::new(Vec::new()));
-    let executor_hits: Arc<Mutex<Vec<(Option<String>, serde_json::Value)>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    let planner_hits: CapturedRequests = Arc::new(Mutex::new(Vec::new()));
+    let executor_hits: CapturedRequests = Arc::new(Mutex::new(Vec::new()));
 
     let p_state = Arc::clone(&planner_hits);
     let planner_app = Router::new()
         .route(
             "/chat/completions",
             post(
-                |AxumState(hits): AxumState<Arc<Mutex<Vec<(Option<String>, serde_json::Value)>>>>,
+                |AxumState(hits): AxumState<CapturedRequests>,
                  headers: HeaderMap,
                  body: AxumBytes| async move {
                     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -1274,7 +1267,7 @@ async fn split_orchestrator_routes_planner_and_executor_to_distinct_servers() {
         .route(
             "/chat/completions",
             post(
-                |AxumState(hits): AxumState<Arc<Mutex<Vec<(Option<String>, serde_json::Value)>>>>,
+                |AxumState(hits): AxumState<CapturedRequests>,
                  headers: HeaderMap,
                  body: AxumBytes| async move {
                     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();

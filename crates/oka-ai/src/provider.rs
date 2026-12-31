@@ -105,11 +105,10 @@ mod http_impl {
         if let Ok(secs) = raw.parse::<u64>() {
             return Some(Duration::from_secs(secs).min(MAX_RATE_LIMIT_DELAY));
         }
-        if let Ok(secs) = raw.parse::<f64>() {
-            if secs.is_finite() && secs >= 0.0 {
+        if let Ok(secs) = raw.parse::<f64>()
+            && secs.is_finite() && secs >= 0.0 {
                 return Some(Duration::from_secs_f64(secs.min(MAX_RATE_LIMIT_DELAY.as_secs_f64())));
             }
-        }
         None
     }
 
@@ -204,7 +203,7 @@ mod http_impl {
                 self.retry_delay(attempt)
                     .saturating_mul(10)
                     .min(MAX_RATE_LIMIT_DELAY)
-            } else if matches!(code, 502 | 503 | 504) {
+            } else if matches!(code, 502..=504) {
                 self.retry_delay(attempt)
                     .saturating_mul(4)
                     .min(MAX_RATE_LIMIT_DELAY)
@@ -336,14 +335,12 @@ mod http_impl {
                         }
                     });
                     if let Some(err) = decode_err.take() {
-                        if attempt < MAX_RETRIES && (retry_midstream || !emitted_any_delta) {
-                            if let AiError::Request(ref msg) = err {
-                                if is_retryable_stream_error(msg) {
+                        if attempt < MAX_RETRIES && (retry_midstream || !emitted_any_delta)
+                            && let AiError::Request(ref msg) = err
+                                && is_retryable_stream_error(msg) {
                                     retry_stream = true;
                                     break;
                                 }
-                            }
-                        }
                         return Err(err);
                     }
                 }
@@ -365,14 +362,12 @@ mod http_impl {
                     }
                 });
                 if let Some(err) = decode_err.take() {
-                    if attempt < MAX_RETRIES && (retry_midstream || !emitted_any_delta) {
-                        if let AiError::Request(ref msg) = err {
-                            if is_retryable_stream_error(msg) {
+                    if attempt < MAX_RETRIES && (retry_midstream || !emitted_any_delta)
+                        && let AiError::Request(ref msg) = err
+                            && is_retryable_stream_error(msg) {
                                 tokio::time::sleep(self.retry_delay(attempt)).await;
                                 continue;
                             }
-                        }
-                    }
                     return Err(err);
                 }
 

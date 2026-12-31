@@ -167,7 +167,7 @@ impl GovernorEngine {
 
         // Establish bidirectional correlation edges for secondary_threads.
         for sec_key in &rec.secondary_threads {
-            if sec_key.is_empty() || sec_key == &rec.thread_key {
+            if sec_key.is_empty() || sec_key == rec.thread_key {
                 continue;
             }
             let mut sec_thread = tx
@@ -263,14 +263,13 @@ impl GovernorEngine {
             if delivered.contains(&tid) {
                 continue;
             }
-            if let Some(mut ticket) = tx.get_ticket(tid) {
-                if ticket.open {
+            if let Some(mut ticket) = tx.get_ticket(tid)
+                && ticket.open {
                     ticket.received_inputs.push(trigger_id);
                     ticket.context_only_inputs.insert(trigger_id);
                     ticket.updated_at = now_ms;
                     tx.save_ticket(ticket);
                 }
-            }
         }
 
         // Relay cross-thread context notices to open tickets subscribed on correlated threads.
@@ -288,8 +287,8 @@ impl GovernorEngine {
                     if !relayed_tickets.insert(other_tid) {
                         continue;
                     }
-                    if let Some(mut ticket) = tx.get_ticket(other_tid) {
-                        if ticket.open {
+                    if let Some(mut ticket) = tx.get_ticket(other_tid)
+                        && ticket.open {
                             if !ticket.received_inputs.contains(&trigger_id) {
                                 ticket.received_inputs.push(trigger_id);
                                 ticket.context_only_inputs.insert(trigger_id);
@@ -304,7 +303,6 @@ impl GovernorEngine {
                             ticket.updated_at = now_ms;
                             tx.save_ticket(ticket);
                         }
-                    }
                 }
             }
         }
@@ -438,12 +436,11 @@ impl GovernorEngine {
 
         let remaining = Self::followup_owners(tx, trigger_id);
         if remaining.is_empty() {
-            if let Some(mut thread) = tx.get_thread(source_thread_id) {
-                if !thread.queued_triggers.contains(&trigger_id) {
+            if let Some(mut thread) = tx.get_thread(source_thread_id)
+                && !thread.queued_triggers.contains(&trigger_id) {
                     thread.queued_triggers.push(trigger_id);
                     tx.save_thread(thread);
                 }
-            }
             return Ok(true);
         }
 
@@ -477,8 +474,8 @@ impl GovernorEngine {
 
         // 1. Check active eval timeouts.
         for mut eval in tx.active_evals() {
-            if let Some(delivered_at) = eval.delivered_at {
-                if now_ms - delivered_at >= policy.eval_timeout_ms {
+            if let Some(delivered_at) = eval.delivered_at
+                && now_ms - delivered_at >= policy.eval_timeout_ms {
                     let Some(mut thread) = tx.get_thread(eval.thread_id) else {
                         continue;
                     };
@@ -517,7 +514,6 @@ impl GovernorEngine {
                         tx.save_thread(thread);
                     }
                 }
-            }
         }
 
         // 2. Start one Eval per active Thread with queued triggers.
