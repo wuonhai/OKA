@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36">
+  <defs>
+    <linearGradient id="okaGrad" x1="22" y1="7" x2="22" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#388bff"/>
+      <stop offset="100%" stop-color="#1142b0"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="36" height="36" rx="8.4" fill="#ffffff"/>
+  <path d="M 26.425 20.868 A 8.9 8.9 0 1 1 26.425 15.132" fill="none" stroke="url(#okaGrad)" stroke-width="4.8" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,18 @@
+[package]
+name = "oka-context"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+oka-protocol = { path = "../oka-protocol" }
+oka-store = { path = "../oka-store", default-features = false }
+oka-ai = { path = "../oka-ai", default-features = false }
+bytes.workspace = true
+smallvec.workspace = true
+compact_str.workspace = true
+rustc-hash.workspace = true
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

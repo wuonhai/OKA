@@ -1,0 +1,86 @@
+# ==============================================================================
+# oka 本机 BYOK 模式配置示例 (config.example.toml)
+# 使用方式：复制为 config.toml 后启动 `cargo run -p oka-server` 或 oka-server.exe
+# 云端多用户托管模式请参考：deploy/cloud-config.example.toml
+#
+# 安全提示：
+# - 实际使用的 config.toml 已被 .gitignore 忽略，请勿将真实 API Key 提交到仓库。
+# - 在本机 BYOK 模式下，也可直接留空 [[providers]]，启动后在前端
+#   「设置 -> 模型中心」中配置密钥（密钥会加密存储在本地 SQLite Vault 中）。
+#
+# 支持的环境变量覆盖：
+#   OKA_CONFIG           指定配置文件路径（默认 ./config.toml）
+#   OKA_BIND             监听地址（默认 127.0.0.1:7788）
+#   OKA_MODE             运行模式："local" | "server"
+#   OKA_DATA_DIR         数据根目录（默认 .oka-data）
+#   OKA_EMBED_SECRET     会话 / iframe 嵌入令牌 / 下载票据 HMAC 密钥
+#   OKA_FRAME_ANCESTORS  允许嵌入 iframe 的宿主来源（逗号或空格分隔）
+#   OKA_ACCOUNT_DB_URL   账号库 PostgreSQL 连接串（省略时使用内置 SQLite）
+#   OKA_OWNER_USERNAME   预设 owner 用户名（server 模式）
+#   OKA_OWNER_PASSWORD   预设 owner 密码（server 模式）
+# ==============================================================================
+
+# 服务监听地址（本机默认 127.0.0.1:7788）
+bind = "127.0.0.1:7788"
+
+# 运行模式：local = 本机单用户 BYOK 模式；server = 云端多用户托管模式
+mode = "local"
+
+# 数据根目录（存放工作区 SQLite、上传原件、生成产物、写前快照）
+data_dir = ".oka-data"
+
+# 可选：静态网页目录（默认自动读取 oka-server 同级 web/oka/ 目录）
+# static_dir = "./web/oka"
+
+# 可选：CSP frame-ancestors，控制允许通过 iframe 嵌入 oka 的宿主页面来源
+frame_ancestors = ["'self'"]
+# 如需在本地门户中嵌入 iframe，可改为：
+# frame_ancestors = ["'self'", "http://127.0.0.1:8080", "http://localhost:5173"]
+
+# 可选：预置模型供应商示例（取消注释并替换为你的真实 API Key 即可预加载）
+# 支持 api 类型："openai-responses" | "openai-completions" | "anthropic-messages" | "deepseek"
+
+# [[providers]]
+# id = "openai"
+# name = "OpenAI"
+# api = "openai-responses"
+# base_url = "https://api.openai.com/v1"
+# api_key = "YOUR_OPENAI_API_KEY"
+# enabled = true
+# models = [
+#   { id = "gpt-4.1", label = "GPT-4.1", context_window = 1000000, supports_vision = true },
+#   { id = "gpt-4.1-mini", label = "GPT-4.1 Mini", context_window = 1000000, supports_vision = true },
+# ]
+
+# [[providers]]
+# id = "anthropic"
+# name = "Anthropic"
+# api = "anthropic-messages"
+# base_url = "https://api.anthropic.com"
+# api_key = "YOUR_ANTHROPIC_API_KEY"
+# enabled = true
+# models = [
+#   { id = "claude-sonnet-4-20250514", label = "Claude Sonnet 4", context_window = 200000, supports_vision = true },
+# ]
+
+# [[providers]]
+# id = "deepseek"
+# name = "DeepSeek"
+# api = "openai-completions"
+# base_url = "https://api.deepseek.com/v1"
+# api_key = "YOUR_DEEPSEEK_API_KEY"
+# enabled = true
+# models = [
+#   { id = "deepseek-chat", label = "DeepSeek Chat", context_window = 128000, supports_vision = false },
+# ]
+
+# 可选：模型路由与推理/联网搜索配置
+# - planner / executor 可分别指定规划与执行模型（省略时均复用 primary）
+# - thinking_level: "off" | "minimal" | "low" | "medium" | "high" | "max"
+# - web_search: "auto" | "native" | "tools_api" | "off"
+# [routing]
+# primary = { provider_id = "openai", model_id = "gpt-4.1" }
+# planner = { provider_id = "anthropic", model_id = "claude-sonnet-4-20250514" }
+# executor = { provider_id = "deepseek", model_id = "deepseek-chat" }
+# thinking_level = "high"
+# web_search = "auto"

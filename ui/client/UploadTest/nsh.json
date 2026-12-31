@@ -1,0 +1,11 @@
+{
+  "id": "com.oka.app.attachmenttest",
+  "name": "oka-attachment-test",
+  "capabilities": {
+    "fs": {
+      "read": ["${dataDir}/oka-uploads"],
+      "write": ["${dataDir}/oka-uploads"]
+    },
+    "network": { "hosts": ["127.0.0.1"], "http": [{ "host": "127.0.0.1" }] }
+  }
+}

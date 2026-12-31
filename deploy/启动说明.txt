@@ -1,0 +1,44 @@
+oka 正式发布包使用与部署说明
+
+目录结构
+- oka-server.exe            正式服务端可执行文件（Axum HTTP + SSE + 内置文档引擎 + SQLite/PostgreSQL 存储）
+- web\oka\                  正式 Web 端静态资源（oka-server 自动托管于根路径 /）
+- windows\oka\oka.exe       正式 Windows 桌面端（需保留同目录 nsh 文件夹与 DLL）
+- config.example.toml       本机 BYOK 模式配置模板
+- cloud-config.example.toml 云端多用户托管模式配置模板
+
+一、本机 BYOK 模式（个人本机使用）
+1. 可选：将 config.example.toml 复制为 config.toml（默认即 mode = "local"，监听 127.0.0.1:7788）。
+   注意：请勿在示例配置文件中留存真实密钥。
+2. 启动服务端：双击或运行 oka-server.exe（保持窗口运行）。
+3. 访问方式：
+   - 网页端：浏览器打开 http://127.0.0.1:7788/
+   - Windows 桌面端：运行 windows\oka\oka.exe，在登录引导页可点击「跳过登录（离线 BYOK 模式）」，
+     在「设置 -> 模型中心」配置 OpenAI Responses / OpenAI Completions / Anthropic Messages 供应商密钥。
+   - 密钥通过工作区加密 Vault 持久化存储，重启后保持有效，所有接口绝不回传明文 API Key。
+
+二、云端多用户托管模式（Single-Binary + Nginx/Caddy HTTPS）
+1. 将 cloud-config.example.toml 复制为 config.toml，设置 mode = "server"、高强度 embed_secret、
+   [owner] 预设所有者账号密码，以及托管 [[providers]]。
+   - 账号存储默认使用内置 {data_dir}/accounts.sqlite；
+   - 如需接入 Supabase / Neon / RDS / PostgreSQL，可配置 account_db_url = "postgres://..."。
+2. 建议前置 Nginx 或 Caddy 提供 HTTPS 并反向代理到 127.0.0.1:7788；反代务必为 /v1/events 关闭响应缓冲
+   （Nginx 示例：proxy_buffering off; proxy_read_timeout 3600s; chunked_transfer_encoding on;）。
+3. 三级 RBAC 权限体系：
+   - owner（所有者）：由配置 [owner] 同步，可创建/管理 admin 与 user，具备全部权限。
+   - admin（管理员）：仅可查看、创建与管理普通 user（启停、配额调整、改密），禁止提权或操作 owner/其他 admin。
+   - user（普通用户）：模型配置锁定（不可修改服务端供应商或路由），受 Token 配额限制，工作区数据严格隔离。
+
+三、侧边栏 iframe 嵌入与 #embed_token=
+1. 在 config.toml 中配置 frame_ancestors（例如 ["'self'", "https://portal.example.com"]），
+   服务端会在响应头下发 Content-Security-Policy: frame-ancestors ...。
+2. 宿主系统后端通过 POST /v1/auth/embed-token（携带 owner/admin 令牌或 X-Oka-Embed-Secret 头）签发工作区令牌。
+3. 嵌入页面地址使用 https://your-oka-domain/#embed_token=<TOKEN>（或通过 postMessage 发送
+   { type: "oka:embed-token", token, baseUrl }）。前端加载后会立即剥离 URL 中的 #embed_token=，避免令牌留在浏览历史中。
+
+四、大文件上传下载、文档引擎与长程能力
+1. 附件上传上限为单文件 50 MiB（超出返回 413 Payload Too Large），已提交消息的附件不可直接删除（409）。
+2. Windows 桌面端（基于 NSH 0.12.0）在登录态下载大于 8 MiB 的云端文件时，会自动请求 POST /v1/auth/download-ticket
+   获取 60 秒单资源作用域下载票据并通过系统浏览器流式下载；离线/本机文件也支持直接另存最大 50 MiB 原件。
+3. 内置 docs_engine 支持 .xlsx/.csv/.docx/.pdf 解析与生成、多工作表分页预览、/v1/threads 多旁聊、
+   /v1/search 全文检索、SSE ?after_seq= 断点续传，以及 Asia/Shanghai 时区定时任务与实时监听。

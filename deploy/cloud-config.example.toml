@@ -1,0 +1,74 @@
+# ==============================================================================
+# oka 云端托管模式配置示例 (cloud-config.example.toml)
+# 适用场景：单二进制 oka-server 部署在云服务器 :7788，前置 Nginx / Caddy HTTPS
+# 使用方式：复制为 config.toml 并替换所有占位密钥与密码后启动 oka-server
+# ==============================================================================
+
+# 建议监听 127.0.0.1:7788（由 Nginx / Caddy HTTPS 反代转发，SSE 需关闭 proxy_buffering）
+# 如需直接暴露内网接口，可改为 "0.0.0.0:7788"
+bind = "127.0.0.1:7788"
+
+# 托管账号模式：强制鉴权、工作区隔离、三级 RBAC（owner > admin > user）与 Token 配额
+mode = "server"
+
+# 数据根目录（存放租户工作区 SQLite、上传附件、生成产物与默认 accounts.sqlite）
+data_dir = "./oka-cloud-data"
+
+# 用于签发与校验会话令牌、iframe 嵌入令牌（#embed_token=）与 60s 下载票据的密钥
+# 请务必替换为 >= 32 字符的高强度随机字符串（也可用环境变量 OKA_EMBED_SECRET 覆盖）
+embed_secret = "CHANGE_ME_AT_LEAST_32_CHARS_HIGH_ENTROPY_SECRET"
+
+# 允许以侧边栏 iframe 嵌入 oka 的宿主页面来源（下发 Content-Security-Policy: frame-ancestors）
+frame_ancestors = ["'self'", "https://portal.example.com", "https://app.example.com"]
+
+# 可选：账号数据库 URL
+# 省略时默认使用内置 {data_dir}/accounts.sqlite（无需任何外部数据库即可单文件运行）
+# 连接云端 PostgreSQL / Supabase / Neon / RDS 时取消下面注释并填入连接串：
+# account_db_url = "postgres://oka_user:CHANGE_ME_DB_PASSWORD@db.example.com:5432/oka_accounts?sslmode=require"
+
+# 预设系统所有者账号（每次启动自动同步并保持 owner 最高权限与无限额度）
+# 也支持环境变量 OKA_OWNER_USERNAME / OKA_OWNER_PASSWORD 覆盖
+[owner]
+username = "owner"
+password = "CHANGE_ME_STRONG_OWNER_PASSWORD"
+
+# 云端统一托管的模型供应商配置（普通 user 账号在界面中模型配置锁定，仅使用托管配置）
+[[providers]]
+id = "hosted-openai"
+name = "Hosted OpenAI"
+api = "openai-responses"
+base_url = "https://api.openai.com/v1"
+api_key = "YOUR_HOSTED_OPENAI_API_KEY"
+enabled = true
+models = [
+  { id = "gpt-4.1", label = "GPT-4.1", context_window = 1000000, supports_vision = true },
+]
+
+[[providers]]
+id = "hosted-anthropic"
+name = "Hosted Anthropic"
+api = "anthropic-messages"
+base_url = "https://api.anthropic.com"
+api_key = "YOUR_HOSTED_ANTHROPIC_API_KEY"
+enabled = true
+models = [
+  { id = "claude-sonnet-4-20250514", label = "Claude Sonnet 4", context_window = 200000, supports_vision = true },
+]
+
+[[providers]]
+id = "hosted-compat"
+name = "Hosted OpenAI-Compatible"
+api = "openai-completions"
+base_url = "https://api.deepseek.com/v1"
+api_key = "YOUR_HOSTED_COMPAT_API_KEY"
+enabled = true
+models = [
+  { id = "deepseek-chat", label = "DeepSeek Chat", context_window = 128000, supports_vision = false },
+]
+
+[routing]
+primary = { provider_id = "hosted-openai", model_id = "gpt-4.1" }
+planner = { provider_id = "hosted-anthropic", model_id = "claude-sonnet-4-20250514" }
+executor = { provider_id = "hosted-compat", model_id = "deepseek-chat" }
+thinking_level = "high"
+web_search = "auto"

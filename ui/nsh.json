@@ -1,0 +1,56 @@
+{
+  "name": "oka",
+  "id": "com.oka.app",
+  "version": "0.1.0",
+  "build": 1,
+  "capabilities": {
+    "picker": true,
+    "clipboard": true,
+    "fs": {
+      "read": ["${dataDir}/oka-uploads"],
+      "write": ["${dataDir}/oka-uploads"]
+    },
+    "openUrl": { "schemes": ["http", "https"] },
+    "network": {
+      "hosts": ["127.0.0.1", "localhost", "*"],
+      "http": [
+        { "host": "127.0.0.1" },
+        { "host": "localhost" },
+        { "host": "*" }
+      ]
+    }
+  },
+  "theme": {
+    "cssVars": {
+      "theme": {
+        "radius": "12px"
+      },
+      "light": {
+        "background": "#fcfcfc",
+        "foreground": "#111112",
+        "card": "#ffffff",
+        "card-foreground": "#111112",
+        "muted": "#f0f0f1",
+        "muted-foreground": "#656568",
+        "border": "#e2e2e3",
+        "primary": "#0564c9",
+        "primary-foreground": "#ffffff",
+        "destructive": "#dc4c4c",
+        "destructive-foreground": "#ffffff"
+      },
+      "dark": {
+        "background": "#181819",
+        "foreground": "#ffffff",
+        "card": "#232324",
+        "card-foreground": "#ffffff",
+        "muted": "#2b2c2e",
+        "muted-foreground": "#aeaeb3",
+        "border": "#373739",
+        "primary": "#0074e8",
+        "primary-foreground": "#ffffff",
+        "destructive": "#f06a6f",
+        "destructive-foreground": "#ffffff"
+      }
+    }
+  }
+}

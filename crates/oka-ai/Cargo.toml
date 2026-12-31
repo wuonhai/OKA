@@ -1,0 +1,30 @@
+[package]
+name = "oka-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["http"]
+http = [
+    "dep:tokio",
+    "dep:reqwest",
+    "dep:http-body",
+    "dep:http-body-util",
+    "dep:futures-core",
+]
+
+[dependencies]
+oka-store = { path = "../oka-store", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+smallvec.workspace = true
+compact_str.workspace = true
+thiserror.workspace = true
+rustc-hash.workspace = true
+tokio = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+http-body = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+futures-core = { workspace = true, optional = true }

@@ -1,0 +1,65 @@
+# ==============================================================================
+# oka 本机 BYOK 模式配置示例 (config.example.toml)
+# 使用方式：复制为同目录下的 config.toml 后启动 oka-server.exe
+# 注意：请勿将真实 API Key 提交到公开仓库；在本地 BYOK 模式下也可直接在前端
+# 「设置 -> 模型中心」中配置密钥（密钥将加密保存在工作区 SQLite Vault 中）。
+# ==============================================================================
+
+# 服务监听地址（本机默认 127.0.0.1:7788）
+bind = "127.0.0.1:7788"
+
+# 运行模式：local = 本机单用户 BYOK 模式；server = 云端多用户托管模式
+mode = "local"
+
+# 数据根目录（存放工作区 SQLite、上传原件、生成产物、写前快照）
+data_dir = ".oka-data"
+
+# 可选：静态网页目录（默认自动读取 oka-server.exe 同级 web/oka/ 目录）
+# static_dir = "./web/oka"
+
+# 可选：CSP frame-ancestors，控制允许通过 iframe 嵌入 oka 的宿主页面来源
+frame_ancestors = ["'self'"]
+# 如需在本地门户中嵌入 iframe，可改为：
+# frame_ancestors = ["'self'", "http://127.0.0.1:8080", "http://localhost:5173"]
+
+# 可选：预置模型供应商示例（取消注释并填入你的 API Key 即可预加载）
+# 支持 api 类型："openai-responses" | "openai-completions" | "anthropic-messages" | "deepseek"
+
+# [[providers]]
+# id = "openai"
+# name = "OpenAI"
+# api = "openai-responses"
+# base_url = "https://api.openai.com/v1"
+# api_key = "YOUR_OPENAI_API_KEY"
+# enabled = true
+# models = [
+#   { id = "gpt-4.1", label = "GPT-4.1", context_window = 1000000, supports_vision = true },
+#   { id = "gpt-4.1-mini", label = "GPT-4.1 Mini", context_window = 1000000, supports_vision = true },
+# ]
+
+# [[providers]]
+# id = "anthropic"
+# name = "Anthropic"
+# api = "anthropic-messages"
+# base_url = "https://api.anthropic.com"
+# api_key = "YOUR_ANTHROPIC_API_KEY"
+# enabled = true
+# models = [
+#   { id = "claude-sonnet-4-20250514", label = "Claude Sonnet 4", context_window = 200000, supports_vision = true },
+# ]
+
+# [[providers]]
+# id = "deepseek"
+# name = "DeepSeek"
+# api = "openai-completions"
+# base_url = "https://api.deepseek.com/v1"
+# api_key = "YOUR_DEEPSEEK_API_KEY"
+# enabled = true
+# models = [
+#   { id = "deepseek-chat", label = "DeepSeek Chat", context_window = 128000, supports_vision = false },
+# ]
+
+# [routing]
+# primary = { provider_id = "openai", model_id = "gpt-4.1" }
+# thinking_level = "high"
+# web_search = "auto"

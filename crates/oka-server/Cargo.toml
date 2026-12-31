@@ -1,0 +1,51 @@
+[package]
+name = "oka-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+oka-protocol = { path = "../oka-protocol" }
+oka-store = { path = "../oka-store" }
+oka-ai = { path = "../oka-ai" }
+oka-durable = { path = "../oka-durable" }
+oka-governor = { path = "../oka-governor" }
+oka-context = { path = "../oka-context" }
+oka-runtime = { path = "../oka-runtime" }
+axum.workspace = true
+tower-http.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+futures-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+smallvec.workspace = true
+compact_str.workspace = true
+rustc-hash.workspace = true
+blake3.workspace = true
+rusqlite.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+flume.workspace = true
+reqwest.workspace = true
+rand.workspace = true
+toml.workspace = true
+tokio-postgres.workspace = true
+tokio-postgres-rustls.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
+calamine.workspace = true
+rust_xlsxwriter.workspace = true
+zip.workspace = true
+quick-xml.workspace = true
+lopdf.workspace = true
+krilla.workspace = true
+chrono-tz.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

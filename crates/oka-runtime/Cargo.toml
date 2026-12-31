@@ -1,0 +1,32 @@
+[package]
+name = "oka-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+oka-protocol = { path = "../oka-protocol" }
+oka-store = { path = "../oka-store" }
+oka-ai = { path = "../oka-ai" }
+oka-durable = { path = "../oka-durable" }
+bytes.workspace = true
+smallvec.workspace = true
+compact_str.workspace = true
+rustc-hash.workspace = true
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+ignore.workspace = true
+grep-searcher.workspace = true
+grep-regex.workspace = true
+rquickjs.workspace = true
+reqwest.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+sha2.workspace = true

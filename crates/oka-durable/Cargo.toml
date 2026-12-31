@@ -1,0 +1,30 @@
+[package]
+name = "oka-durable"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+oka-protocol = { path = "../oka-protocol" }
+oka-store = { path = "../oka-store" }
+oka-ai = { path = "../oka-ai" }
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+smallvec.workspace = true
+compact_str.workspace = true
+rusqlite.workspace = true
+crossbeam-channel.workspace = true
+flume.workspace = true
+rustc-hash.workspace = true
+thiserror.workspace = true
+blake3.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+rand.workspace = true

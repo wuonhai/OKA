@@ -1,0 +1,13 @@
+[package]
+name = "oka-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Pure-Rust, zero-C-dependency domain models, REST/RPC payloads, and SSE event contracts for oka."
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,49 @@
+# Build outputs & packaged artifacts
+/target/
+**/target/
+/dist/
+**/dist/
+/.nsh/
+**/.nsh/
+*.exe
+*.dll
+*.pdb
+*.zip
+
+# Local configs, databases, secrets & runtime state
+*.db
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.dpapi
+.oka/
+.oka-data/
+oka-cloud-data/
+.oka-eval-sessions/
+config.toml
+cloud-config.toml
+*.local.toml
+deploy/config.toml
+deploy/cloud-config.toml
+
+# Local AI agent notes & OS junk
+AGENTS.md
+.agents/
+.DS_Store
+Thumbs.db
+**/__pycache__/
+*.pyc
+node_modules/
+
+# Local benchmark lab, attachments & internal review scripts
+/bench-lab/
+/.codex-attachments/
+/scripts/*
+!/scripts/build-release.ps1
+!/scripts/localize-web.mjs

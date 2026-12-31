@@ -1,0 +1,123 @@
+import { colorScheme, Image, reduceMotion, Text, View } from "nsh";
+import { avatarSource } from "../client/identity";
+import { Icon, type IconName } from "./icons";
+import { feedback, pressed } from "./motion";
+import defaultAvatar from "../assets/avatar.png";
+
+export const ink = () => (colorScheme() === "dark" ? "#ffffff" : "#111112");
+export const secondary = () => (colorScheme() === "dark" ? "#aeaeb3" : "#656568");
+
+export function Avatar(props: { size: number; preview?: string; onPreviewError?: () => void }) {
+  const source = () => props.preview || avatarSource();
+  return (
+    <View
+      class="items-center justify-center rounded-full bg-card shadow-sm"
+      style={{ width: props.size, height: props.size }}
+    >
+      <Image
+        src={source() || defaultAvatar}
+        placeholder={defaultAvatar}
+        onError={() => { if (props.preview) props.onPreviewError?.(); }}
+        fadeDuration={source() && !reduceMotion() ? 150 : 0}
+        style={{ width: props.size, height: props.size, borderRadius: props.size / 2, objectFit: "cover" }}
+      />
+    </View>
+  );
+}
+
+export function RoundButton(props: {
+  icon: IconName;
+  label: string;
+  onPress: () => void;
+  size?: number;
+  glyph?: number;
+  filled?: boolean;
+  elevated?: boolean;
+  hideTooltip?: boolean;
+  muted?: boolean;
+}) {
+  return (
+    <View
+      role="button"
+      accessibilityLabel={props.label}
+      onPress={props.onPress}
+      tooltip={props.hideTooltip ? undefined :
+        <Text class="rounded-lg bg-foreground px-2.5 py-1.5 text-xs text-background">{props.label}</Text>
+      }
+      class={
+        props.elevated
+          ? "items-center justify-center rounded-full bg-card shadow-sm hover:bg-muted"
+          : props.filled
+            ? "items-center justify-center rounded-full bg-muted hover:opacity-70"
+            : "items-center justify-center rounded-full hover:bg-muted active:opacity-60"
+      }
+      activeStyle={pressed()}
+      style={{ ...feedback(), width: props.size ?? 36, height: props.size ?? 36 }}
+    >
+      <Icon name={props.icon} color={props.muted ? secondary() : ink()} size={props.glyph ?? 18} />
+    </View>
+  );
+}
+
+export function ActionRow(props: {
+  label: string;
+  icon?: IconName;
+  onPress: () => void;
+  hint?: string;
+  active?: boolean;
+  danger?: boolean;
+}) {
+  return (
+    <View
+      role="button"
+      onPress={props.onPress}
+      accessibilityLabel={props.label}
+      style={feedback()}
+      activeStyle={pressed()}
+      class={
+        props.active
+          ? "h-9 flex-row items-center gap-2.5 rounded-xl bg-[#f3f4f5] dark:bg-muted px-3"
+          : "h-9 flex-row items-center gap-2.5 rounded-xl px-3 hover:bg-muted"
+      }
+    >
+      {props.icon ? <Icon name={props.icon} size={16} color={props.danger ? "#dc383e" : ink()} /> : null}
+      <Text
+        class={props.danger ? "flex-1 text-sm text-destructive" : "flex-1 text-sm text-foreground"}
+        style={{ numberOfLines: 1 }}
+      >
+        {props.label}
+      </Text>
+      {props.hint ? <Text class="text-xs text-muted-foreground">{props.hint}</Text> : null}
+    </View>
+  );
+}
+
+export function Pill(props: {
+  label: string;
+  onPress: () => void;
+  primary?: boolean;
+  icon?: IconName;
+  large?: boolean;
+}) {
+  return (
+    <View
+      role="button"
+      accessibilityLabel={props.label}
+      onPress={props.onPress}
+      style={{ ...feedback(), height: props.large ? 44 : 36 }}
+      activeStyle={pressed()}
+      class={
+        props.primary
+          ? "flex-row items-center justify-center gap-1.5 rounded-full bg-primary px-3.5 hover:opacity-85"
+          : "flex-row items-center justify-center gap-1.5 rounded-full bg-muted px-3.5 hover:opacity-75"
+      }
+    >
+      {props.icon ? <Icon name={props.icon} size={16} color={props.primary ? "#ffffff" : ink()} /> : null}
+      <Text
+        class={props.primary ? "text-sm font-semibold text-white" : "text-sm font-medium text-foreground"}
+      >
+        {props.label}
+      </Text>
+    </View>
+  );
+}
