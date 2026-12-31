@@ -161,7 +161,7 @@ export function Search(props: {
       class="absolute inset-0 items-center px-3"
       style={{
         paddingTop: Math.max(
-          16,
+          24,
           Math.min(availableHeight() * 0.25, availableHeight() - rows() * 48 - 135),
         ),
       }}
@@ -170,7 +170,7 @@ export function Search(props: {
       <View
         role="button"
         accessibilityLabel="关闭搜索"
-        class="absolute top-0 left-0 right-0 h-4"
+        class="absolute top-0 left-0 right-0 h-6"
         onPress={props.close}
       />
       <View class="w-full max-w-[512px] rounded-[26px] bg-background p-3 shadow-2xl" style={enter("search")}>
