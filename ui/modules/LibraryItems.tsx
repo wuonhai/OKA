@@ -195,7 +195,7 @@ export function FileRow(props: Props) {
           <Text class="text-[17px] font-bold leading-[22px] text-foreground" style={{ numberOfLines: 1 }}>
             {props.item.title}
           </Text>
-          <Text class="text-[14px] font-semibold leading-5 text-[#707074] dark:text-[#737375]">
+          <Text class="text-[14px] font-semibold leading-5 text-muted-foreground">
             {format(props.item)}
           </Text>
         </View>
