@@ -107,7 +107,7 @@ export function MediaViewer(props: GalleryProps) {
     </Scroll>
   );
   return (
-    <Dialog animation={reduceMotion() ? "none" : "fade"} autoFocus={false} onCancel={props.onClose}
+    <Dialog animation={reduceMotion() ? "none" : "fade"} onCancel={props.onClose}
       accessibilityLabel={props.item.title} backdropClass="bg-black"
       class="w-full flex-1 overflow-hidden bg-[#0e0e10] pt-[env(safe-area-inset-top)]"
       style={{ paddingBottom: Math.max(0, keyboardFrame().height), paddingLeft: insets().left, paddingRight: insets().right }}>

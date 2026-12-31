@@ -23,7 +23,7 @@ import { currentWindow } from "nsh/desktop";
 import { displayName, loadIdentity, profileDraft } from "./client/identity";
 import type { LibraryItem } from "./client/library";
 import { OkaStore } from "./client/okaClient";
-import { ActionRow, RoundButton } from "./design/controls";
+import { ActionRow, ModalSheet, RoundButton } from "./design/controls";
 import { enter, fadeRemoved, fadePanel, focusRing } from "./design/motion";
 import { AuthGate } from "./modules/AuthGate";
 import { ByokModelModal } from "./modules/ByokModelModal";
@@ -427,8 +427,9 @@ export function App() {
     navigate("library");
     browse("all");
   };
+  const overlayHidden = () => (!!drawer() && !compact()) || panel() === "menu";
   const secondary = () => (
-    <View class="flex-1" accessibilityElementsHidden={!!preview()}
+    <View class="flex-1" accessibilityElementsHidden={!!preview() || overlayHidden()}
       style={route() === "goals" ? { ...viewMotion.style, translate: goalOffset } : viewMotion.style}>
       {route() === "library" ? (
         <LibraryView
@@ -506,12 +507,12 @@ export function App() {
           <View class="flex-1 flex-row">
         {!compact() ? navBar() : null}
         {chatList() || filesList() ? (
-          <View accessibilityElementsHidden={!!preview()} style={enter("dock")} class="w-[240px] border-r border-border">
+          <View accessibilityElementsHidden={!!preview() || overlayHidden()} style={enter("dock")} class="w-[240px] border-r border-border">
             {chatList() ? threads() : filePanel()}
           </View>
         ) : null}
         {showCenter() ? (
-          <View accessibilityElementsHidden={!!preview() && !twoPanes()}
+          <View accessibilityElementsHidden={(!!preview() && !twoPanes()) || overlayHidden()}
             class={twoPanes() ? "w-[480px] border-r border-border" : "flex-1"}>
             <MobileFrame compact={compact()} page={panel() === "search" ? "search" : route()}
               navigate={navigate} open={!!drawer()} onOpen={() => showDrawer("chat")} onClose={hideDrawer}
@@ -550,8 +551,8 @@ export function App() {
 
       {drawer() && !compact() ? (
         <View class="absolute inset-0 flex-row">
-          <View class="absolute inset-0" onPress={hideDrawer} focusStyle={focusRing({ inset: true })} />
-          <View class="w-[80px]" onPress={hideDrawer} focusStyle={focusRing({ inset: true })} />
+          <View role="button" accessibilityLabel="关闭侧边栏" class="absolute inset-0" onPress={hideDrawer} focusStyle={focusRing({ inset: true })} />
+          <View role="button" accessibilityLabel="关闭侧边栏" class="w-[80px]" onPress={hideDrawer} focusStyle={focusRing({ inset: true })} />
           <View class="w-[240px] border-r border-border bg-background shadow-xl">
             {drawer() === "files" ? filePanel() : threads()}
             {drawer() === "files" ? (
@@ -562,7 +563,7 @@ export function App() {
       ) : null}
       {panel() === "menu" ? (
         <View class="absolute inset-0">
-          <View class="absolute inset-0" onPress={closePanel} focusStyle={focusRing({ inset: true })} />
+          <View role="button" accessibilityLabel="关闭菜单" class="absolute inset-0" onPress={closePanel} focusStyle={focusRing({ inset: true })} />
           <View
             class="absolute bottom-2 w-[224px] rounded-[16px] bg-card p-1.5 shadow-xl"
             style={{
@@ -594,25 +595,27 @@ export function App() {
         />
       ) : null}
       {panel() === "settings" ? (
-        <View class="absolute inset-0 items-center justify-center">
-          <View class="absolute inset-0 bg-black/10" style={enter("scrim")} onPress={closePanel} focusStyle={focusRing({ inset: true })} />
-          <View
-            class="overflow-hidden rounded-[34px] bg-background shadow-2xl"
-            style={{
-              ...sheetMotion.style,
-              width: Math.min(800, windowSize().width - 24),
-              height: Math.min(600, windowSize().height - insets().top - Math.max(insets().bottom, keyboardFrame().height) - 32),
-            }}
-          >
-            <SettingsView
-              store={store}
-              initialSection={preferences()}
-              onProfile={() => panel.set("profile")}
-              onClose={closePanel}
-              onSchedules={() => navigate("schedules")}
-            />
-          </View>
-        </View>
+        <ModalSheet
+          accessibilityLabel="设置"
+          onCancel={closePanel}
+          animation="none"
+          backdropClass="bg-black/10"
+          backdropStyle={enter("scrim")}
+          class="m-auto overflow-hidden rounded-[34px] bg-background shadow-2xl"
+          style={{
+            ...sheetMotion.style,
+            width: Math.min(800, windowSize().width - 24),
+            height: Math.min(600, windowSize().height - insets().top - Math.max(insets().bottom, keyboardFrame().height) - 32),
+          }}
+        >
+          <SettingsView
+            store={store}
+            initialSection={preferences()}
+            onProfile={() => panel.set("profile")}
+            onClose={closePanel}
+            onSchedules={() => navigate("schedules")}
+          />
+        </ModalSheet>
       ) : null}
       {panel() && panel() !== "settings" && panel() !== "search" && panel() !== "menu" ? (
         <Companion

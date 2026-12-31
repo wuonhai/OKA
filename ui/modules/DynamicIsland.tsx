@@ -606,6 +606,7 @@ export function DynamicIsland(props: DynamicIslandProps) {
     >
       {expanded() ? (
         <View
+          role="button"
           accessibilityLabel="收起灵动岛"
           onPress={collapse}
           focusStyle={focusRing({ inset: true })}

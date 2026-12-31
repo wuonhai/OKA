@@ -1,7 +1,7 @@
-import { computed, createMotion, Scroll, signal, Text, View, windowSize } from "nsh";
-import { Dialog, Input, Select, Switch } from "nsh/base";
+import { computed, createMotion, reduceMotion, Scroll, signal, Text, View, windowSize } from "nsh";
+import { Input, Select, Switch } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
-import { ink, Pill, Pressable, RoundButton, secondary } from "../design/controls";
+import { ink, ModalSheet, Pill, Pressable, RoundButton, secondary } from "../design/controls";
 import { Icon } from "../design/icons";
 import { focusRing } from "../design/motion";
 import type { Schedule, TodoItem, Watcher } from "../protocol/types";
@@ -133,13 +133,23 @@ function EntryDialog(props: {
     }
   }
 
+  const heading = () => (deleting() ? "删除" : item ? "编辑" : "新建") + noun;
+
   return (
-    <Dialog animation="fade" onCancel={close} closeOnBackdropPress={!busy()} closeOnEscape={!busy()}
-      backdropClass="bg-black/15 dark:bg-black/45" style={panel.style}
-      class="m-auto w-[92%] max-w-[440px] gap-4 rounded-[30px] bg-card p-6 shadow-xl">
+    <ModalSheet
+      animation={reduceMotion() ? "none" : "fade"}
+      accessibilityLabel={heading()}
+      role={deleting() ? "alertdialog" : "dialog"}
+      onCancel={close}
+      closeOnBackdropPress={!busy()}
+      closeOnEscape={!busy()}
+      backdropClass="bg-black/15 dark:bg-black/45"
+      style={reduceMotion() ? undefined : panel.style}
+      class="m-auto w-[92%] max-w-[440px] gap-4 rounded-[30px] bg-card p-6 shadow-xl"
+    >
       <View class="flex-row items-center justify-between">
         <Text class="text-[19px] font-bold text-foreground">
-          {(deleting() ? "删除" : item ? "编辑" : "新建") + noun}
+          {heading()}
         </Text>
         <RoundButton icon="close" label="关闭编辑窗口" size={32} filled onPress={close} />
       </View>
@@ -211,12 +221,12 @@ function EntryDialog(props: {
         <Pressable role="button" onPress={() => void submit()}
           class={deleting() ? "h-11 flex-1 items-center justify-center rounded-full bg-destructive transition duration-150 hover:opacity-90 active:scale-95"
             : "h-11 flex-1 items-center justify-center rounded-full bg-primary transition duration-150 hover:opacity-90 active:scale-95"}>
-          <Text class="text-[15px] font-semibold text-white">
+          <Text class={deleting() ? "text-[15px] font-semibold text-destructive-foreground" : "text-[15px] font-semibold text-white"}>
             {busy() ? "保存中…" : deleting() ? "确认删除" : item ? "保存更改" : "创建" + noun}
           </Text>
         </Pressable>
       </View>
-    </Dialog>
+    </ModalSheet>
   );
 }
 

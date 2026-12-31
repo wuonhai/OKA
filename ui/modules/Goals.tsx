@@ -181,7 +181,7 @@ export function Goals(props: DiscoverProps & HeaderProps) {
           onDelete={(goal) => deleting.set(goal)} />
       ) : null}
       {deleting() ? (
-        <Dialog animation="none" style={enter("goalDialog")} backdropStyle={enter("goalBackdrop")}
+        <Dialog accessibilityLabel="删除目标" role="alertdialog" animation="none" style={enter("goalDialog")} backdropStyle={enter("goalBackdrop")}
           onCancel={close}
           closeOnBackdropPress={!busy()} closeOnEscape={!busy()}
           backdropClass="bg-black/10 dark:bg-black/45"
@@ -197,7 +197,7 @@ export function Goals(props: DiscoverProps & HeaderProps) {
               <Text class="text-[15px] text-foreground">取消</Text>
             </Pressable>
             <Pressable role="button" disabled={busy()} onPress={() => void confirmDelete()} class="rounded-full bg-destructive px-4 py-2">
-              <Text class="text-[15px] text-white">确认删除</Text>
+              <Text class="text-[15px] text-destructive-foreground">确认删除</Text>
             </Pressable>
           </View>
           {error() ? <Text class="text-sm text-destructive">{error()}</Text> : null}

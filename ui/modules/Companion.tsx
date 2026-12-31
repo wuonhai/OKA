@@ -12,8 +12,8 @@ import {
   saveName,
 } from "../client/identity";
 import type { OkaStore } from "../client/okaClient";
-import { Avatar, Pill, Pressable, RoundButton } from "../design/controls";
-import { enter, focusRing } from "../design/motion";
+import { Avatar, ModalSheet, Pill, Pressable, RoundButton } from "../design/controls";
+import { enter } from "../design/motion";
 
 export type CompanionPanel = "profile" | "shortcuts" | "report" | "thread";
 export type ProfileEdit = "avatar" | "name";
@@ -205,17 +205,22 @@ export function Companion(props: {
     ? edit() === "name" ? "修改名称" : "更换头像"
     : headlines[props.panel];
   return (
-    <View testID="companion-panel" class="absolute inset-0 items-center justify-center px-3">
-      <View class="absolute inset-0 bg-black/10" style={enter("scrim")} onPress={props.close} focusStyle={focusRing({ inset: true })} />
-      <View
-        class="w-full max-w-[420px] gap-4 rounded-[30px] bg-background p-6 shadow-2xl"
-        style={{ ...entrance, maxHeight: windowSize().height - 32 }}
-      >
-        <View class="flex-row items-center justify-between">
-          <Text class="text-lg font-bold text-foreground">{heading()}</Text>
-          <RoundButton icon="close" label="关闭窗口" size={28} glyph={14} elevated onPress={props.close} />
-        </View>
-        <Scroll>
+    <ModalSheet
+      testID="companion-panel"
+      accessibilityLabel={heading()}
+      role={props.panel === "thread" && deleting() ? "alertdialog" : "dialog"}
+      onCancel={props.close}
+      animation="none"
+      backdropClass="bg-black/10"
+      backdropStyle={enter("scrim")}
+      class="m-auto w-[92%] max-w-[420px] gap-4 rounded-[30px] bg-background p-6 shadow-2xl"
+      style={{ ...entrance, maxHeight: windowSize().height - 32 }}
+    >
+      <View class="flex-row items-center justify-between">
+        <Text class="text-lg font-bold text-foreground">{heading()}</Text>
+        <RoundButton icon="close" label="关闭窗口" size={28} glyph={14} elevated onPress={props.close} />
+      </View>
+      <Scroll>
           {props.panel === "shortcuts"
             ? shortcuts.map(([name, k]) => (
                 <View class="h-11 flex-row items-center justify-between">
@@ -247,7 +252,7 @@ export function Companion(props: {
                   }}
                 />
                 <Pressable role="button" onPress={props.deleteThread} class="rounded-full bg-destructive p-3">
-                  <Text class="text-center text-sm font-semibold text-white">确认删除</Text>
+                  <Text class="text-center text-sm font-semibold text-destructive-foreground">确认删除</Text>
                 </Pressable>
               </View>
             ) : (
@@ -299,7 +304,6 @@ export function Companion(props: {
             </View>
           ) : null}
         </Scroll>
-      </View>
-    </View>
+    </ModalSheet>
   );
 }

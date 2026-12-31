@@ -5,7 +5,7 @@ import {
 import { Input, Menu, MenuSeparator } from "nsh/base";
 import type { OkaStore } from "../client/okaClient";
 import type { LibraryItem } from "../client/library";
-import { ActionRow, ink, Pill, Pressable, RoundButton, secondary } from "../design/controls";
+import { ActionRow, ink, ModalSheet, Pill, Pressable, RoundButton, secondary } from "../design/controls";
 import { Icon } from "../design/icons";
 import { enter, feedback, focusRing, pressed, fadeRemoved } from "../design/motion";
 import { FileCard, FileRow, LibraryAction, Mark, MediaTile, mediaKind, menuStyle, sources, type Source } from "./LibraryItems";
@@ -151,7 +151,7 @@ export function LibraryView(props: {
     scroller?.scrollTo({ y: 0, animated: false });
   });
   effect(() => {
-    if (popup()) return keymap.bind("escape", dismiss, { overFocused: true });
+    if (popup() === "sort") return keymap.bind("escape", dismiss, { overFocused: true });
   });
   let spaceLoadSeq = 0;
   effect(() => {
@@ -442,91 +442,111 @@ export function LibraryView(props: {
           </Scroll>
         </View>
       </View>
-      {popup() ? (
-        <View class="absolute inset-0 items-center justify-center p-3">
-          <View class="absolute inset-0 bg-black/10" style={enter("scrim")} onPress={dismiss} focusStyle={focusRing({ inset: true })} />
-          {popup() === "sort" ? (
-            <View
-              class="absolute top-[92px] w-[196px] gap-1 rounded-2xl bg-card p-2 shadow-lg"
-              style={{ ...enter("popup"), transformOrigin: "top right", right: inset() }}
-            >
-              {(
-                [
-                  ["recent", "最近创建"],
-                  ["name", "名称"],
-                  ["size", isSpaces() ? "文件数量" : "文件大小"],
-                ] as const
-              ).map(([k, label]) => (
+      {popup() === "sort" ? (
+        <View class="absolute inset-0">
+          <View
+            role="button"
+            accessibilityLabel="关闭排序菜单"
+            class="absolute inset-0 bg-black/10"
+            style={enter("scrim")}
+            onPress={dismiss}
+            focusStyle={focusRing({ inset: true })}
+          />
+          <View
+            class="absolute top-[92px] w-[196px] gap-1 rounded-2xl bg-card p-2 shadow-lg"
+            style={{ ...enter("popup"), transformOrigin: "top right", right: inset() }}
+          >
+            {(
+              [
+                ["recent", "最近创建"],
+                ["name", "名称"],
+                ["size", isSpaces() ? "文件数量" : "文件大小"],
+              ] as const
+            ).map(([k, label]) => (
+              <ActionRow
+                label={label}
+                active={sort() === k}
+                onPress={() => {
+                  sort.set(k);
+                  dismiss();
+                }}
+              />
+            ))}
+          </View>
+        </View>
+      ) : null}
+      {popup() && popup() !== "sort" ? (
+        <ModalSheet
+          accessibilityLabel={
+            popup() === "space"
+              ? "创建空间"
+              : popup() === "move"
+                ? "加入空间"
+                : opened()
+                  ? "从空间移出"
+                  : "确认删除"
+          }
+          role={popup() !== "space" && popup() !== "move" ? "alertdialog" : "dialog"}
+          onCancel={dismiss}
+          animation="none"
+          backdropClass="bg-black/10"
+          backdropStyle={enter("scrim")}
+          style={enter("dialog")}
+          class="m-auto w-[92%] max-w-[390px] gap-4 rounded-[28px] bg-background p-6 shadow-xl"
+        >
+          <View class="flex-row items-center justify-between">
+            <Text class="text-lg font-bold text-foreground">
+              {popup() === "space"
+                ? "创建空间"
+                : popup() === "move"
+                  ? "加入空间"
+                  : opened()
+                    ? "从空间移出"
+                    : "确认删除"}
+            </Text>
+            <RoundButton label="取消操作" icon="close" size={28} elevated glyph={14} onPress={dismiss} />
+          </View>
+          {popup() === "space" ? (
+            <View class="gap-3">
+              <Input
+                autoFocus
+                testID="space-name"
+                class="h-11 rounded-xl bg-muted px-3 text-base text-foreground"
+                placeholder="空间名称"
+                value={name()}
+                onChange={(e) => name.set(e.value)}
+                onSubmit={createSpace}
+              />
+              <Pill label="创建" primary large onPress={createSpace} />
+            </View>
+          ) : popup() === "move" ? (
+            <Scroll style={{ maxHeight: windowSize().height / 2 }}>
+              {spaces().map((s) => (
                 <ActionRow
-                  label={label}
-                  active={sort() === k}
-                  onPress={() => {
-                    sort.set(k);
-                    dismiss();
-                  }}
+                  icon="folder"
+                  label={s.name}
+                  onPress={() =>
+                    void saveSpaces(
+                      spaces().map((t) =>
+                        t.id === s.id ? { ...t, ids: [...new Set([...t.ids, ...ids()])] } : t,
+                      ),
+                    )
+                  }
                 />
               ))}
-            </View>
+              <ActionRow icon="plus" label="新建空间" onPress={newSpace} />
+            </Scroll>
           ) : (
-            <View
-              style={enter("dialog")}
-              class="w-full max-w-[390px] gap-4 rounded-[28px] bg-background p-6 shadow-xl"
-            >
-              <View class="flex-row items-center justify-between">
-                <Text class="text-lg font-bold text-foreground">
-                  {popup() === "space"
-                    ? "创建空间"
-                    : popup() === "move"
-                      ? "加入空间"
-                      : opened()
-                        ? "从空间移出"
-                        : "确认删除"}
-                </Text>
-                <RoundButton label="取消操作" icon="close" size={28} elevated glyph={14} onPress={dismiss} />
-              </View>
-              {popup() === "space" ? (
-                <View class="gap-3">
-                  <Input
-                    autoFocus
-                    testID="space-name"
-                    class="h-11 rounded-xl bg-muted px-3 text-base text-foreground"
-                    placeholder="空间名称"
-                    value={name()}
-                    onChange={(e) => name.set(e.value)}
-                    onSubmit={createSpace}
-                  />
-                  <Pill label="创建" primary large onPress={createSpace} />
-                </View>
-              ) : popup() === "move" ? (
-                <Scroll style={{ maxHeight: windowSize().height / 2 }}>
-                  {spaces().map((s) => (
-                    <ActionRow
-                      icon="folder"
-                      label={s.name}
-                      onPress={() =>
-                        void saveSpaces(
-                          spaces().map((t) =>
-                            t.id === s.id ? { ...t, ids: [...new Set([...t.ids, ...ids()])] } : t,
-                          ),
-                        )
-                      }
-                    />
-                  ))}
-                  <ActionRow icon="plus" label="新建空间" onPress={newSpace} />
-                </Scroll>
-              ) : (
-                <View class="gap-3">
-                  <Text class="text-sm text-foreground">
-                    {isSpaces()
-                      ? "删除选中空间，保留所有原文件。"
-                      : "移出选中的文件，原文件仍保留在资源库中。"}
-                  </Text>
-                  <Pill label="确定" onPress={() => void remove()} primary />
-                </View>
-              )}
+            <View class="gap-3">
+              <Text class="text-sm text-foreground">
+                {isSpaces()
+                  ? "删除选中空间，保留所有原文件。"
+                  : "移出选中的文件，原文件仍保留在资源库中。"}
+              </Text>
+              <Pill label="确定" onPress={() => void remove()} primary />
             </View>
           )}
-        </View>
+        </ModalSheet>
       ) : null}
     </View>
   );
