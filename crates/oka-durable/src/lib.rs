@@ -326,6 +326,196 @@ mod tests {
         .unwrap();
     }
 
+    #[tokio::test]
+    async fn stream_delta_persists_incremental_deltas_and_reassembles_on_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let (eff_tx, _eff_rx) = flume::unbounded();
+        let hub = Arc::new(EventRingHub::default());
+        let ws = WorkspaceId::new_v7();
+
+        let mut cfg = ShardConfig::local(dir.path());
+        cfg.evict_immediately_when_idle = false;
+        let pool = CoreShardPool::start(
+            cfg,
+            eff_tx,
+            Arc::clone(&hub),
+            Arc::new(|_| (ReplayPolicy::Safe, false)),
+        );
+
+        let conv_id = pool
+            .ensure_conversation(ws, ConversationAgentConfig::default())
+            .await
+            .unwrap();
+        let SubmitResult::Started { task_id, .. } = pool
+            .submit_input(ws, draft(conv_id, "stream", InboxPriority::FollowUp, false, None))
+            .await
+            .unwrap()
+        else {
+            panic!("expected started");
+        };
+
+        let chunk_size = crate::shard::DRAFT_FLUSH_BYTES_THRESHOLD;
+        let num_chunks = 16usize;
+        let mut expected = Vec::with_capacity(chunk_size * num_chunks);
+        for i in 0..num_chunks {
+            let chunk = vec![b'a' + (i % 26) as u8; chunk_size];
+            expected.extend_from_slice(&chunk);
+            let commits_before = pool.stats.total_commits.load(Ordering::Acquire);
+            pool.send(
+                ws,
+                CoreCommand::StreamDelta {
+                    ws,
+                    task_id,
+                    attempt: 1,
+                    delta: Bytes::from(chunk),
+                },
+            )
+            .unwrap();
+            while pool.stats.total_commits.load(Ordering::Acquire) == commits_before {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        pool.shutdown();
+
+        let db_path = dir.path().join(format!("{ws}.sqlite"));
+        let mut db =
+            oka_store::WorkspaceDb::open_file(&db_path, &oka_store::DbConfig::new(ws)).unwrap();
+        db.atomic_tx_with_counters(|tx, counters| {
+            let delta_bytes: i64 = tx
+                .query_row(
+                    "SELECT COALESCE(SUM(LENGTH(payload_blob)), 0) FROM durable_doc_deltas
+                     WHERE scope_kind = 3 AND scope_id = ?1 AND doc_kind = 'pi.draft'",
+                    rusqlite::params![task_id.0 as i64],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let doc_bytes: i64 = tx
+                .query_row(
+                    "SELECT COALESCE(SUM(LENGTH(payload_blob)), 0) FROM durable_docs
+                     WHERE scope_kind = 3 AND scope_id = ?1 AND doc_kind = 'pi.draft'",
+                    rusqlite::params![task_id.0 as i64],
+                    |r| r.get(0),
+                )
+                .unwrap();
+
+            assert!(
+                (delta_bytes as usize) < 2 * expected.len(),
+                "durable_doc_deltas payload bytes ({delta_bytes}) must be < 2 * L ({})",
+                2 * expected.len()
+            );
+            assert_eq!(delta_bytes as usize, expected.len());
+            assert_eq!(doc_bytes as usize, chunk_size);
+
+            let dtx = crate::tx::SqliteDurableTx::new(tx, counters);
+            let (ver, _seq, payload) = dtx
+                .get_doc(DurableDocScope::Task, task_id.0, "pi.draft")
+                .unwrap()
+                .expect("pi.draft must exist");
+            assert_eq!(ver, 1);
+            assert_eq!(payload.as_ref(), expected.as_slice());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stream_delta_attempt_change_compacts_prior_deltas_and_recovers_new_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let (eff_tx, _eff_rx) = flume::unbounded();
+        let hub = Arc::new(EventRingHub::default());
+        let ws = WorkspaceId::new_v7();
+
+        let mut cfg = ShardConfig::local(dir.path());
+        cfg.evict_immediately_when_idle = false;
+        let pool = CoreShardPool::start(
+            cfg,
+            eff_tx,
+            Arc::clone(&hub),
+            Arc::new(|_| (ReplayPolicy::Safe, false)),
+        );
+
+        let conv_id = pool
+            .ensure_conversation(ws, ConversationAgentConfig::default())
+            .await
+            .unwrap();
+        let SubmitResult::Started { task_id, .. } = pool
+            .submit_input(ws, draft(conv_id, "retry", InboxPriority::FollowUp, false, None))
+            .await
+            .unwrap()
+        else {
+            panic!("expected started");
+        };
+
+        let chunk_size = crate::shard::DRAFT_FLUSH_BYTES_THRESHOLD;
+        // Attempt 1: 3 flushes (1 snapshot + 2 deltas)
+        for i in 0..3 {
+            let commits_before = pool.stats.total_commits.load(Ordering::Acquire);
+            pool.send(
+                ws,
+                CoreCommand::StreamDelta {
+                    ws,
+                    task_id,
+                    attempt: 1,
+                    delta: Bytes::from(vec![b'1' + i as u8; chunk_size]),
+                },
+            )
+            .unwrap();
+            while pool.stats.total_commits.load(Ordering::Acquire) == commits_before {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        // Attempt 2: 2 flushes (compacts attempt 1 deltas, writes 1 snapshot + 1 delta)
+        let mut expected_v2 = Vec::with_capacity(chunk_size * 2);
+        for i in 0..2 {
+            let chunk = vec![b'A' + i as u8; chunk_size];
+            expected_v2.extend_from_slice(&chunk);
+            let commits_before = pool.stats.total_commits.load(Ordering::Acquire);
+            pool.send(
+                ws,
+                CoreCommand::StreamDelta {
+                    ws,
+                    task_id,
+                    attempt: 2,
+                    delta: Bytes::from(chunk),
+                },
+            )
+            .unwrap();
+            while pool.stats.total_commits.load(Ordering::Acquire) == commits_before {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        pool.shutdown();
+
+        let db_path = dir.path().join(format!("{ws}.sqlite"));
+        let mut db =
+            oka_store::WorkspaceDb::open_file(&db_path, &oka_store::DbConfig::new(ws)).unwrap();
+        db.atomic_tx_with_counters(|tx, counters| {
+            let (delta_bytes, delta_rows): (i64, i64) = tx
+                .query_row(
+                    "SELECT COALESCE(SUM(LENGTH(payload_blob)), 0), COUNT(*) FROM durable_doc_deltas
+                     WHERE scope_kind = 3 AND scope_id = ?1 AND doc_kind = 'pi.draft'",
+                    rusqlite::params![task_id.0 as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(delta_rows, 2, "old attempt deltas must be compacted on attempt change");
+            assert_eq!(delta_bytes as usize, expected_v2.len());
+
+            let dtx = crate::tx::SqliteDurableTx::new(tx, counters);
+            let (ver, _seq, payload) = dtx
+                .get_doc(DurableDocScope::Task, task_id.0, "pi.draft")
+                .unwrap()
+                .expect("pi.draft must exist");
+            assert_eq!(ver, 2);
+            assert_eq!(payload.as_ref(), expected_v2.as_slice());
+            Ok(())
+        })
+        .unwrap();
+    }
+
     #[test]
     fn durable_engine_enforces_two_tier_loop_guard_and_force_final_answer() {
         let mut tx = MemDurableStore::new();

@@ -267,10 +267,28 @@ fn durable_doc_rewindable_delta_chain_as_of_and_tail_replay() {
         let tid = oka_store::TaskId(77);
         dtx.put_doc(DurableDocScope::Task, tid.0, "pi.draft", 1, Seq(30), b"d0").unwrap();
         dtx.append_doc_delta(DurableDocScope::Task, tid.0, "pi.draft", 1, Seq(31), b"+d1").unwrap();
+        dtx.append_doc_delta(DurableDocScope::Task, tid.0, "pi.draft", 1, Seq(32), b"+d2").unwrap();
+        // A delta with a mismatched version must NOT be appended by get_doc.
+        dtx.append_doc_delta(DurableDocScope::Task, tid.0, "pi.draft", 99, Seq(33), b"+wrong_ver")
+            .unwrap();
+        let (ver, seq, assembled) = dtx
+            .get_doc(DurableDocScope::Task, tid.0, "pi.draft")
+            .unwrap()
+            .unwrap();
+        assert_eq!(ver, 1);
+        assert_eq!(seq, Seq(32));
+        assert_eq!(assembled.as_ref(), b"d0+d1+d2");
         assert!(dtx.get_doc_as_of(DurableDocScope::Task, tid.0, "pi.draft", Seq(31)).unwrap().is_some());
         dtx.retire_task_docs(tid).unwrap();
+        assert_eq!(dtx.get_doc(DurableDocScope::Task, tid.0, "pi.draft").unwrap(), None);
         assert_eq!(dtx.get_doc_as_of(DurableDocScope::Task, tid.0, "pi.draft", Seq(99)).unwrap(), None);
         assert!(dtx.read_doc_deltas_since(DurableDocScope::Task, tid.0, "pi.draft", Seq(0)).unwrap().is_empty());
+
+        // `get_doc` also reassembles trailing deltas for conversation-scoped docs
+        let (nver, nseq, nassembled) = dtx.get_doc(scope, scope_id, kind).unwrap().unwrap();
+        assert_eq!(nver, 2);
+        assert_eq!(nseq, Seq(25));
+        assert_eq!(nassembled.as_ref(), b"base+a+b+c");
     }
 
     // 1. Verify MemDurableStore
@@ -299,6 +317,13 @@ fn durable_doc_rewindable_delta_chain_as_of_and_tail_replay() {
             .unwrap();
         assert_eq!(chain.base.as_ref().unwrap().seq, Seq(10));
         assert_eq!(chain.deltas.len(), 2);
+        let (ver, seq, assembled) = dtx
+            .get_doc(DurableDocScope::Conversation, 42, "pi.notes")
+            .unwrap()
+            .unwrap();
+        assert_eq!(ver, 2);
+        assert_eq!(seq, Seq(25));
+        assert_eq!(assembled.as_ref(), b"base+a+b+c");
         Ok(())
     })
     .unwrap();

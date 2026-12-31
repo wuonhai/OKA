@@ -226,6 +226,7 @@ pub const DRAFT_FLUSH_BYTES_THRESHOLD: usize = 4096;
 struct DraftState {
     attempt: u8,
     content: Vec<u8>,
+    flushed_offset: usize,
     dirty_bytes: usize,
     last_flush_ms: i64,
 }
@@ -240,12 +241,14 @@ impl DraftBuffer {
         let state = self.tasks.entry(task_id).or_insert_with(|| DraftState {
             attempt,
             content: Vec::with_capacity(delta.len().max(256)),
+            flushed_offset: 0,
             dirty_bytes: 0,
             last_flush_ms: now_ms,
         });
         if state.attempt != attempt {
             state.attempt = attempt;
             state.content.clear();
+            state.flushed_offset = 0;
             state.dirty_bytes = 0;
             state.last_flush_ms = now_ms;
         }
@@ -265,17 +268,30 @@ impl DraftBuffer {
         let Ok(seq) = dtx.alloc_seq() else {
             return false;
         };
-        if dtx
-            .put_doc(
+        let write_res = if state.flushed_offset == 0 {
+            dtx.clear_doc_deltas(DurableDocScope::Task, task_id.0, "pi.draft")
+                .and_then(|_| {
+                    dtx.put_doc(
+                        DurableDocScope::Task,
+                        task_id.0,
+                        "pi.draft",
+                        state.attempt as u32,
+                        seq,
+                        &state.content,
+                    )
+                })
+        } else {
+            dtx.append_doc_delta(
                 DurableDocScope::Task,
                 task_id.0,
                 "pi.draft",
                 state.attempt as u32,
                 seq,
-                &state.content,
+                &state.content[state.flushed_offset..],
             )
-            .is_ok()
-        {
+        };
+        if write_res.is_ok() {
+            state.flushed_offset = state.content.len();
             state.dirty_bytes = 0;
             state.last_flush_ms = now_ms;
             true
@@ -298,6 +314,10 @@ impl DraftBuffer {
 
     fn remove(&mut self, task_id: TaskId) {
         self.tasks.remove(&task_id);
+    }
+
+    fn contains(&self, task_id: TaskId) -> bool {
+        self.tasks.contains_key(&task_id)
     }
 
     fn has_dirty(&self) -> bool {
@@ -697,7 +717,7 @@ fn apply_llm_done(
     if !is_ok {
         *wake_dirty = true;
     }
-    if has_stream_delta || drafts.has_dirty() {
+    if has_stream_delta || drafts.has_dirty() || drafts.contains(task_id) {
         llm_done_tasks.push(task_id);
         if !is_ok {
             drafts.flush_task(dtx, task_id, ts);
