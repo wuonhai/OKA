@@ -253,7 +253,7 @@ export function Companion(props: {
                   }}
                 />
                 <View role="button" onPress={props.deleteThread} class="rounded-full bg-destructive p-3">
-                  <Text class="text-center text-sm font-semibold text-white">确认删除</Text>
+                  <Text class="text-center text-sm font-semibold text-destructive-foreground">确认删除</Text>
                 </View>
               </View>
             ) : (

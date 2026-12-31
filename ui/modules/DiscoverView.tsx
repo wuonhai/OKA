@@ -63,7 +63,7 @@ function StoryPreview(props: DiscoverProps & { story: Story }) {
                   <Text class="flex-1 truncate text-[13px] text-[#544935]">{item}</Text>
                 </View>
               ))}
-              <Text class="text-xs text-[#82745f]">{files[0].title}</Text>
+              <Text class="text-xs text-[#5e5340]">{files[0].title}</Text>
             </View>
           )}
         </View>

@@ -166,7 +166,7 @@ export function Search(props: {
       style={{
         ...enter("search"),
         marginTop: Math.max(
-          16,
+          24,
           Math.min(availableHeight() * 0.25, availableHeight() - rows() * 48 - 135),
         ),
       }}

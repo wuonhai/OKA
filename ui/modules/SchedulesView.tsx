@@ -220,7 +220,7 @@ function EntryDialog(props: {
         <View role="button" onPress={() => void submit()}
           class={deleting() ? "h-11 flex-1 items-center justify-center rounded-full bg-destructive transition duration-150 hover:opacity-90 active:scale-95"
             : "h-11 flex-1 items-center justify-center rounded-full bg-primary transition duration-150 hover:opacity-90 active:scale-95"}>
-          <Text class="text-[15px] font-semibold text-white">
+          <Text class={deleting() ? "text-[15px] font-semibold text-destructive-foreground" : "text-[15px] font-semibold text-white"}>
             {busy() ? "保存中…" : deleting() ? "确认删除" : item ? "保存更改" : "创建" + noun}
           </Text>
         </View>

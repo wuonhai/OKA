@@ -274,10 +274,10 @@ export function PreviewModal(props: {
                         }} />}
                       {pdf() ? (
                         <View class="mt-auto flex-row justify-between gap-3 pt-9">
-                          <Text class="flex-1 text-[#868789]" style={{ numberOfLines: 1, fontSize: 12 * scale() }}>
+                          <Text class="flex-1 text-[#656568]" style={{ numberOfLines: 1, fontSize: 12 * scale() }}>
                             {props.artifact.taskTitle}
                           </Text>
-                          <Text class="text-[#868789]" style={{ fontSize: 12 * scale() }}>{current()}</Text>
+                          <Text class="text-[#656568]" style={{ fontSize: 12 * scale() }}>{current()}</Text>
                         </View>
                       ) : null}
                     </View>
