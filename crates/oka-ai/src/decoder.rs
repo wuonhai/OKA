@@ -254,22 +254,19 @@ impl ProviderStreamDecoder {
                 .get("reasoning_content")
                 .or_else(|| delta.get("reasoning"))
                 .and_then(Value::as_str)
-            {
-                if !reasoning.is_empty() {
+                && !reasoning.is_empty() {
                     let b = Bytes::copy_from_slice(reasoning.as_bytes());
                     self.check_loop(&b)?;
                     self.oa_thinking.extend_from_slice(&b);
                     on_delta(LlmStreamDelta::ThinkingDelta(b));
                 }
-            }
-            if let Some(content) = delta.get("content").and_then(Value::as_str) {
-                if !content.is_empty() {
+            if let Some(content) = delta.get("content").and_then(Value::as_str)
+                && !content.is_empty() {
                     let b = Bytes::copy_from_slice(content.as_bytes());
                     self.check_loop(&b)?;
                     self.oa_text.extend_from_slice(&b);
                     on_delta(LlmStreamDelta::TextDelta(b));
                 }
-            }
             if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
                 for tc in tcs {
                     let id_str = tc.get("id").and_then(Value::as_str).filter(|s| !s.is_empty());
@@ -314,19 +311,17 @@ impl ProviderStreamDecoder {
                         self.oa_tools[idx].id = ShortName::from(id);
                     }
                     if let Some(func) = tc.get("function") {
-                        if let Some(name) = func.get("name").and_then(Value::as_str) {
-                            if !name.is_empty() {
+                        if let Some(name) = func.get("name").and_then(Value::as_str)
+                            && !name.is_empty() {
                                 self.oa_tools[idx].name = ShortName::from(name);
                             }
-                        }
-                        if let Some(args) = func.get("arguments").and_then(Value::as_str) {
-                            if !args.is_empty() {
+                        if let Some(args) = func.get("arguments").and_then(Value::as_str)
+                            && !args.is_empty() {
                                 let b = Bytes::copy_from_slice(args.as_bytes());
                                 self.check_tool(idx, &b)?;
                                 self.oa_tools[idx].args.extend_from_slice(&b);
                                 on_delta(LlmStreamDelta::ToolCallDelta { index: idx, chunk: b });
                             }
-                        }
                     }
                 }
             }
@@ -356,28 +351,26 @@ impl ProviderStreamDecoder {
         let ev_type = event_name.or_else(|| val.get("type").and_then(Value::as_str)).unwrap_or("");
         match ev_type {
             "response.output_text.delta" => {
-                if let Some(d) = val.get("delta").and_then(Value::as_str) {
-                    if !d.is_empty() {
+                if let Some(d) = val.get("delta").and_then(Value::as_str)
+                    && !d.is_empty() {
                         let b = Bytes::copy_from_slice(d.as_bytes());
                         self.check_loop(&b)?;
                         self.resp_text.extend_from_slice(&b);
                         on_delta(LlmStreamDelta::TextDelta(b));
                     }
-                }
             }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
-                if let Some(d) = val.get("delta").and_then(Value::as_str) {
-                    if !d.is_empty() {
+                if let Some(d) = val.get("delta").and_then(Value::as_str)
+                    && !d.is_empty() {
                         let b = Bytes::copy_from_slice(d.as_bytes());
                         self.check_loop(&b)?;
                         self.resp_thinking.extend_from_slice(&b);
                         on_delta(LlmStreamDelta::ThinkingDelta(b));
                     }
-                }
             }
             "response.output_item.added" => {
-                if let Some(item) = val.get("item") {
-                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                if let Some(item) = val.get("item")
+                    && item.get("type").and_then(Value::as_str) == Some("function_call") {
                         let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
                         if idx >= self.resp_tools.len() {
                             self.resp_tools.resize_with(idx + 1, || None);
@@ -395,12 +388,11 @@ impl ProviderStreamDecoder {
                         });
                     }
                     // `web_search_call`, `reasoning`, and `message` items are handled server-side / by deltas.
-                }
             }
             "response.function_call_arguments.delta" => {
                 let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                if let Some(d) = val.get("delta").and_then(Value::as_str) {
-                    if !d.is_empty() {
+                if let Some(d) = val.get("delta").and_then(Value::as_str)
+                    && !d.is_empty() {
                         if idx >= self.resp_tools.len() {
                             self.resp_tools.resize_with(idx + 1, || None);
                         }
@@ -410,11 +402,10 @@ impl ProviderStreamDecoder {
                         slot.args.extend_from_slice(&b);
                         on_delta(LlmStreamDelta::ToolCallDelta { index: idx, chunk: b });
                     }
-                }
             }
             "response.completed" | "response.incomplete" => {
-                if let Some(resp) = val.get("response") {
-                    if let Some(u) = resp.get("usage") {
+                if let Some(resp) = val.get("response")
+                    && let Some(u) = resp.get("usage") {
                         if let Some(v) = u
                             .get("input_tokens_details")
                             .and_then(|d| d.get("cached_tokens"))
@@ -431,7 +422,6 @@ impl ProviderStreamDecoder {
                             self.usage.output_tokens = v;
                         }
                     }
-                }
                 if ev_type == "response.incomplete" {
                     self.stop_reason = Some(StopReason::Length);
                 } else {
@@ -492,20 +482,18 @@ impl ProviderStreamDecoder {
                     match cb.get("type").and_then(Value::as_str) {
                         Some("text") => {
                             let mut buf = BytesMut::new();
-                            if let Some(t) = cb.get("text").and_then(Value::as_str) {
-                                if !t.is_empty() {
+                            if let Some(t) = cb.get("text").and_then(Value::as_str)
+                                && !t.is_empty() {
                                     buf.extend_from_slice(t.as_bytes());
                                 }
-                            }
                             self.indexed_blocks[idx] = Some(PartialBlock::Text(buf));
                         }
                         Some("thinking") => {
                             let mut buf = BytesMut::new();
-                            if let Some(t) = cb.get("thinking").and_then(Value::as_str) {
-                                if !t.is_empty() {
+                            if let Some(t) = cb.get("thinking").and_then(Value::as_str)
+                                && !t.is_empty() {
                                     buf.extend_from_slice(t.as_bytes());
                                 }
-                            }
                             self.indexed_blocks[idx] = Some(PartialBlock::Thinking(buf));
                         }
                         Some("tool_use") => {
@@ -536,8 +524,8 @@ impl ProviderStreamDecoder {
                 if let Some(delta) = val.get("delta") {
                     match delta.get("type").and_then(Value::as_str) {
                         Some("text_delta") => {
-                            if let Some(t) = delta.get("text").and_then(Value::as_str) {
-                                if !t.is_empty() {
+                            if let Some(t) = delta.get("text").and_then(Value::as_str)
+                                && !t.is_empty() {
                                     let b = Bytes::copy_from_slice(t.as_bytes());
                                     self.check_loop(&b)?;
                                     let slot = self.indexed_blocks[idx]
@@ -547,11 +535,10 @@ impl ProviderStreamDecoder {
                                     }
                                     on_delta(LlmStreamDelta::TextDelta(b));
                                 }
-                            }
                         }
                         Some("thinking_delta") => {
-                            if let Some(t) = delta.get("thinking").and_then(Value::as_str) {
-                                if !t.is_empty() {
+                            if let Some(t) = delta.get("thinking").and_then(Value::as_str)
+                                && !t.is_empty() {
                                     let b = Bytes::copy_from_slice(t.as_bytes());
                                     self.check_loop(&b)?;
                                     let slot = self.indexed_blocks[idx]
@@ -561,11 +548,10 @@ impl ProviderStreamDecoder {
                                     }
                                     on_delta(LlmStreamDelta::ThinkingDelta(b));
                                 }
-                            }
                         }
                         Some("input_json_delta") => {
-                            if let Some(p) = delta.get("partial_json").and_then(Value::as_str) {
-                                if !p.is_empty() {
+                            if let Some(p) = delta.get("partial_json").and_then(Value::as_str)
+                                && !p.is_empty() {
                                     let b = Bytes::copy_from_slice(p.as_bytes());
                                     self.check_tool(idx, &b)?;
                                     let slot = self.indexed_blocks[idx].get_or_insert_with(|| {
@@ -576,7 +562,6 @@ impl ProviderStreamDecoder {
                                     }
                                     on_delta(LlmStreamDelta::ToolCallDelta { index: idx, chunk: b });
                                 }
-                            }
                         }
                         _ => {}
                     }

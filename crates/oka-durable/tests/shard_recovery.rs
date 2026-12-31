@@ -218,7 +218,8 @@ async fn cores_shard_cross_eviction_wake_heap_dedup_prevents_duplicate_ticks() {
     let ws = WorkspaceId::new_v7();
     let db_path = dir.path().join(format!("{ws}.sqlite"));
 
-    let deadline = real_now_ms() + 180;
+    // Use a generous window so 15 cold SQLite open/evict cycles finish before expiry on slower Windows NTFS runners.
+    let deadline = real_now_ms() + 3_000;
     let timer_task_id = {
         let mut db = WorkspaceDb::open_file(&db_path, &DbConfig::new(ws)).unwrap();
         db.atomic_tx_with_counters(|tx, counters| {
@@ -270,8 +271,9 @@ async fn cores_shard_cross_eviction_wake_heap_dedup_prevents_duplicate_ticks() {
         "repeated evict/reload of the same timer must deduplicate via outer scheduled_wakes"
     );
 
-    // Wait for timer to fire once.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Wait for timer to fire once (past deadline + buffer to catch any duplicate ticks).
+    let wait_ms = (deadline - real_now_ms()).max(0) as u64 + 350;
+    tokio::time::sleep(Duration::from_millis(wait_ms)).await;
 
     let ticks = pool.stats.total_ticks.load(Ordering::Relaxed);
     assert_eq!(

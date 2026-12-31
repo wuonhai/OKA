@@ -382,11 +382,10 @@ pub fn normalize_tool_schema(v: &mut serde_json::Value) {
             if let Some(items) = map.get_mut("items") {
                 normalize_tool_schema(items);
             }
-            if let Some(ap) = map.get_mut("additionalProperties") {
-                if ap.is_object() {
+            if let Some(ap) = map.get_mut("additionalProperties")
+                && ap.is_object() {
                     normalize_tool_schema(ap);
                 }
-            }
             if let Some(not_schema) = map.get_mut("not") {
                 normalize_tool_schema(not_schema);
             }
@@ -635,8 +634,8 @@ async fn resolve_turn_routing_context(
             .and_then(|oid| dom.messages.iter().find(|m| &m.id == oid).map(|m| m.created_at));
         return (ctx.thread_id, origin, origin_ts);
     }
-    if let Some(q) = dom.pending_conv_origins.get_mut(&conv_id.0) {
-        if let Some((thr_id, orig_id, orig_ts)) = q.pop_front() {
+    if let Some(q) = dom.pending_conv_origins.get_mut(&conv_id.0)
+        && let Some((thr_id, orig_id, orig_ts)) = q.pop_front() {
             let ctx = workspace_db::TurnContextRow {
                 durable_task_id: task_id.0,
                 thread_id: thr_id.clone(),
@@ -651,7 +650,6 @@ async fn resolve_turn_routing_context(
                 .await;
             return (thr_id, Some(orig_id), Some(orig_ts));
         }
-    }
     let thread_id = dom
         .task_threads
         .get(&task_key)
@@ -1037,13 +1035,12 @@ pub fn spawn_effect_worker(
                                 CanonicalBlock::ToolResult { .. } => {}
                             }
                         }
-                        if ui_blocks.is_empty() {
-                            if let Some(err) = &resp.error {
+                        if ui_blocks.is_empty()
+                            && let Some(err) = &resp.error {
                                 ui_blocks.push(MessageBlock::Text {
                                     markdown: format!("Error: {err}"),
                                 });
                             }
-                        }
 
                         let stop_reason = resp.stop_reason;
                         let input_toks = resp.usage.input_tokens;
@@ -1171,8 +1168,8 @@ pub fn spawn_effect_worker(
 
                         if !was_canceled {
                             let billed_tokens = input_toks.saturating_add(output_toks);
-                            if billed_tokens > 0 {
-                                if let (Some(store), Some(account_id)) = (
+                            if billed_tokens > 0
+                                && let (Some(store), Some(account_id)) = (
                                     pool_c.account_store(),
                                     tenant.peek_account_for_task(task_id),
                                 ) {
@@ -1180,7 +1177,6 @@ pub fn spawn_effect_worker(
                                         .record_token_usage(&account_id, billed_tokens, now_ms())
                                         .await;
                                 }
-                            }
                             if let Some(ref m) = msg_to_publish {
                                 pool_c.publish_event(
                                     &tenant,
@@ -1283,8 +1279,8 @@ pub fn spawn_effect_worker(
                                         }
 
                                         let mut t_snap = None;
-                                        if let Some(ticket_id) = bound_ticket {
-                                            if !matches!(outcome_opt, Some(TaskOutcome::Aborted)) {
+                                        if let Some(ticket_id) = bound_ticket
+                                            && !matches!(outcome_opt, Some(TaskOutcome::Aborted)) {
                                                 let mut gtx =
                                                     crate::governor_store::SqliteGovernorTx::load(tx, counters)?;
                                                 let report_kind = if matches!(
@@ -1333,7 +1329,6 @@ pub fn spawn_effect_worker(
                                                 }
                                                 gtx.finish()?;
                                             }
-                                        }
                                         Ok((true, outcome_opt, t_snap, pending_decs))
                                     })
                                     .await
@@ -1631,12 +1626,11 @@ pub fn spawn_effect_worker(
                             for m in dom.messages.iter_mut().rev() {
                                 let mut touched = false;
                                 for b in &mut m.blocks {
-                                    if let MessageBlock::ToolCapsule { label, state, .. } = b {
-                                        if label == &label_prefix && *state == ToolCapsuleState::Running {
+                                    if let MessageBlock::ToolCapsule { label, state, .. } = b
+                                        && label == &label_prefix && *state == ToolCapsuleState::Running {
                                             *state = new_state;
                                             touched = true;
                                         }
-                                    }
                                 }
                                 if touched {
                                     let m_db = m.clone();
@@ -2005,8 +1999,8 @@ async fn execute_web_fetch(
     }
 
     // Provider-hosted /v1/tools/fetch (DeepSeek / Kimi): reuses BYOK key, not gated by sandbox.deny_network.
-    if let Some(ep) = resolved.as_ref() {
-        if ep.vendor.supports_standalone_tools_api() && web_mode != WebSearchMode::Native {
+    if let Some(ep) = resolved.as_ref()
+        && ep.vendor.supports_standalone_tools_api() && web_mode != WebSearchMode::Native {
             let origin = derive_tools_api_origin(&ep.base_url);
             let endpoint = format!("{origin}/v1/tools/fetch");
             let resp = match client
@@ -2064,7 +2058,6 @@ async fn execute_web_fetch(
                 false,
             );
         }
-    }
 
     // Direct arbitrary-URL HTTP fallback: gated by !sandbox.deny_network + strict SSRF checks.
     if deny_network {

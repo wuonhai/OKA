@@ -139,13 +139,11 @@ pub fn is_sensitive_read(name: &str, args_json: &[u8]) -> bool {
     if lc.contains("secret") || lc.contains("vault") || lc.contains("credential") {
         return true;
     }
-    if matches!(lc.as_str(), "read" | "read_file") {
-        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(args_json) {
-            if let Some(path) = v.get("path").and_then(|x| x.as_str()) {
+    if matches!(lc.as_str(), "read" | "read_file")
+        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(args_json)
+            && let Some(path) = v.get("path").and_then(|x| x.as_str()) {
                 return BuiltinTool::is_sensitive_path(path);
             }
-        }
-    }
     false
 }
 
@@ -288,11 +286,10 @@ fn parse_lenient_u64(v: &Value) -> Result<u64, String> {
             if let Some(i) = n.as_i64() {
                 return u64::try_from(i).map_err(|_| format!("negative integer {i} not allowed"));
             }
-            if let Some(f) = n.as_f64() {
-                if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= (u64::MAX as f64) {
+            if let Some(f) = n.as_f64()
+                && f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= (u64::MAX as f64) {
                     return Ok(f as u64);
                 }
-            }
             Err(format!("expected non-negative integer, got {n}"))
         }
         Value::String(s) => {
@@ -300,11 +297,10 @@ fn parse_lenient_u64(v: &Value) -> Result<u64, String> {
             if let Ok(u) = trimmed.parse::<u64>() {
                 return Ok(u);
             }
-            if let Ok(f) = trimmed.parse::<f64>() {
-                if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= (u64::MAX as f64) {
+            if let Ok(f) = trimmed.parse::<f64>()
+                && f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= (u64::MAX as f64) {
                     return Ok(f as u64);
                 }
-            }
             Err(format!("expected non-negative integer string, got {s:?}"))
         }
         other => Err(format!("expected non-negative integer, got {other}")),
@@ -682,6 +678,7 @@ impl<E: ExecutionEnv> ToolExecutor<E> {
                     timeout_ms: Option<u64>,
                 }
                 let args: Args = serde_json::from_slice(args_json)?;
+                #[cfg_attr(not(windows), allow(unused_mut))]
                 let mut extra_env = Vec::new();
                 let (program, cmd_args) = if let Some(cmd_str) = args.command {
                     if cmd_str.trim().is_empty() {

@@ -924,16 +924,14 @@ pub fn list_threads(
     let mut out = Vec::new();
     for r in rows {
         let thr = r?;
-        if let Some(flag) = archived {
-            if thr.archived != flag {
+        if let Some(flag) = archived
+            && thr.archived != flag {
                 continue;
             }
-        }
-        if let Some(ref n) = needle {
-            if !thr.title.to_ascii_lowercase().contains(n) {
+        if let Some(ref n) = needle
+            && !thr.title.to_ascii_lowercase().contains(n) {
                 continue;
             }
-        }
         out.push(thr);
     }
     Ok(out)
@@ -2075,18 +2073,15 @@ pub fn search_workspace(
         .map(|t| (t.id.clone(), t.clone()))
         .collect();
     let thread_allowed = |tid: &str| -> bool {
-        if let Some(req_tid) = thread_id_filter {
-            if tid != req_tid {
+        if let Some(req_tid) = thread_id_filter
+            && tid != req_tid {
                 return false;
             }
-        }
-        if let Some(arch) = archived_filter {
-            if let Some(t) = thread_map.get(tid) {
-                if t.archived != arch {
+        if let Some(arch) = archived_filter
+            && let Some(t) = thread_map.get(tid)
+                && t.archived != arch {
                     return false;
                 }
-            }
-        }
         true
     };
 

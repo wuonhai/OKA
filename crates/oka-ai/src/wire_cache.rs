@@ -417,8 +417,8 @@ fn convert_chat_tools_to_responses(tools_json: &[u8], append_native: &[serde_jso
     };
     let mut out: Vec<serde_json::Value> = Vec::with_capacity(arr.len() + append_native.len());
     for item in arr.drain(..) {
-        if item.get("type").and_then(serde_json::Value::as_str) == Some("function") {
-            if let Some(func) = item.get("function").and_then(serde_json::Value::as_object) {
+        if item.get("type").and_then(serde_json::Value::as_str) == Some("function")
+            && let Some(func) = item.get("function").and_then(serde_json::Value::as_object) {
                 let mut flat = serde_json::Map::new();
                 flat.insert("type".into(), serde_json::Value::String("function".into()));
                 for k in ["name", "description", "parameters", "strict"] {
@@ -429,7 +429,6 @@ fn convert_chat_tools_to_responses(tools_json: &[u8], append_native: &[serde_jso
                 out.push(serde_json::Value::Object(flat));
                 continue;
             }
-        }
         out.push(item);
     }
     for n in append_native {
@@ -442,6 +441,7 @@ fn convert_chat_tools_to_responses(tools_json: &[u8], append_native: &[serde_jso
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encode_static_prefix(
     buf: &mut BytesMut,
     api: ProviderApi,
@@ -689,12 +689,11 @@ fn encode_closing_suffix(
             let mt_field = format!(r#","max_tokens":{max_tokens}"#);
             buf.extend_from_slice(mt_field.as_bytes());
 
-            if let Some(temp) = opts.temperature.filter(|t| t.is_finite()) {
-                if !thinking_enabled && !is_reasoner {
+            if let Some(temp) = opts.temperature.filter(|t| t.is_finite())
+                && !thinking_enabled && !is_reasoner {
                     let tf = format!(r#","temperature":{temp}"#);
                     buf.extend_from_slice(tf.as_bytes());
                 }
-            }
             if opts.tool_choice_none {
                 buf.extend_from_slice(br#","tool_choice":{"type":"none"}"#);
             }
@@ -854,12 +853,11 @@ fn encode_closing_suffix(
                 let mt_field = format!(r#","max_tokens":{mt}"#);
                 buf.extend_from_slice(mt_field.as_bytes());
             }
-            if let Some(temp) = opts.temperature.filter(|t| t.is_finite()) {
-                if !thinking_enabled && !is_reasoner {
+            if let Some(temp) = opts.temperature.filter(|t| t.is_finite())
+                && !thinking_enabled && !is_reasoner {
                     let tf = format!(r#","temperature":{temp}"#);
                     buf.extend_from_slice(tf.as_bytes());
                 }
-            }
             if opts.tool_choice_none {
                 buf.extend_from_slice(br#","tool_choice":"none""#);
             }

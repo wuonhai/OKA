@@ -298,8 +298,8 @@ async fn send_chat(
     }
 
     // If explicitly queued against a running task, push to inbox.
-    if req.mode == DispatchMode::Queue {
-        if let Some(task_id) = req.target_task_id.clone() {
+    if req.mode == DispatchMode::Queue
+        && let Some(task_id) = req.target_task_id.clone() {
             let mut guard = state.inner.write().await;
             let pos = guard
                 .inbox
@@ -342,7 +342,6 @@ async fn send_chat(
             )
                 .into_response();
         }
-    }
 
     let msg_id = new_id("msg");
     let mut user_msg = ChatMessage {

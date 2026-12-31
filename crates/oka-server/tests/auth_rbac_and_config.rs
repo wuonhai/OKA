@@ -1,3 +1,5 @@
+#![allow(clippy::field_reassign_with_default)]
+
 use std::{sync::Arc, time::Duration};
 
 use oka_protocol::*;

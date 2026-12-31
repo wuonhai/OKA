@@ -346,11 +346,9 @@ mod tests {
             loop {
                 if let oka_protocol::ServerEvent::MessageUpsert { message } =
                     events.recv().await.unwrap()
-                {
-                    if message.status == MessageStatus::Streaming {
+                    && message.status == MessageStatus::Streaming {
                         break;
                     }
-                }
             }
         })
         .await

@@ -141,11 +141,10 @@ async fn wait_for_task_done(
             req = req.header("x-oka-workspace", w);
         }
         let tasks: Vec<TaskSummary> = req.send().await.unwrap().json().await.unwrap();
-        if let Some(t) = tasks.into_iter().find(|t| t.task_id == task_id) {
-            if target_states.contains(&t.state) {
+        if let Some(t) = tasks.into_iter().find(|t| t.task_id == task_id)
+            && target_states.contains(&t.state) {
                 return t;
             }
-        }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!("timed out waiting for task {task_id}");
@@ -2709,9 +2708,7 @@ async fn edge_cases_52mib_body_limit_multipart_order_dup_filenames_symmetric_del
         let stream = tokio::net::TcpStream::connect(host_port).await.unwrap();
         let (mut rd, mut wr) = tokio::io::split(stream);
         let payload_len = (52 * 1024 * 1024) + 1024;
-        let preamble = format!(
-            "------b52\r\nContent-Disposition: form-data; name=\"file\"; filename=\"huge52.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"
-        );
+        let preamble = "------b52\r\nContent-Disposition: form-data; name=\"file\"; filename=\"huge52.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n".to_string();
         let epilogue = "\r\n------b52--\r\n";
         let total_len = preamble.len() + payload_len + epilogue.len();
         let hdr = format!(

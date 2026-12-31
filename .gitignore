@@ -32,18 +32,14 @@ cloud-config.toml
 deploy/config.toml
 deploy/cloud-config.toml
 
-# Local AI agent notes & OS junk
-AGENTS.md
-.agents/
+# OS & editor junk
 .DS_Store
 Thumbs.db
 **/__pycache__/
 *.pyc
 node_modules/
 
-# Local benchmark lab, attachments & internal review scripts
-/bench-lab/
-/.codex-attachments/
+# Keep only release/build scripts
 /scripts/*
 !/scripts/build-release.ps1
 !/scripts/localize-web.mjs

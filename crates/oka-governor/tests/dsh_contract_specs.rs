@@ -552,7 +552,7 @@ fn dsh_core_engine_and_followup_guards() {
     );
     assert!(matches!(
         resume_out,
-        IngestOutcome::DeliveredToTickets { resumed_tickets, .. } if resumed_tickets.as_slice() == &[ticket_id]
+        IngestOutcome::DeliveredToTickets { resumed_tickets, .. } if resumed_tickets.as_slice() == [ticket_id]
     ));
     assert_eq!(
         store.get_ticket(ticket_id).unwrap().stage(),

@@ -179,11 +179,10 @@ impl AppConfig {
         F: Fn(&str) -> Option<String>,
     {
         let mut cfg = Self::default();
-        if let Some(raw) = toml_text {
-            if !raw.trim().is_empty() {
+        if let Some(raw) = toml_text
+            && !raw.trim().is_empty() {
                 cfg.apply_toml_str(raw)?;
             }
-        }
         cfg.apply_env(&env_fn)?;
         Ok(cfg)
     }
@@ -194,48 +193,42 @@ impl AppConfig {
             return Err(ConfigError::Validation("root TOML value must be a table".into()));
         };
 
-        if let Some(bind) = table.get("bind").and_then(toml::Value::as_str) {
-            if !bind.trim().is_empty() {
+        if let Some(bind) = table.get("bind").and_then(toml::Value::as_str)
+            && !bind.trim().is_empty() {
                 self.bind = bind.trim().to_string();
             }
-        }
         if let Some(mode) = table.get("mode").and_then(toml::Value::as_str) {
             self.mode = parse_server_mode(mode)?;
         }
-        if let Some(data_dir) = table.get("data_dir").and_then(toml::Value::as_str) {
-            if !data_dir.trim().is_empty() {
+        if let Some(data_dir) = table.get("data_dir").and_then(toml::Value::as_str)
+            && !data_dir.trim().is_empty() {
                 self.data_dir = PathBuf::from(data_dir.trim());
             }
-        }
-        if let Some(secret) = table.get("embed_secret").and_then(toml::Value::as_str) {
-            if !secret.is_empty() {
+        if let Some(secret) = table.get("embed_secret").and_then(toml::Value::as_str)
+            && !secret.is_empty() {
                 self.embed_secret = Some(secret.to_string());
             }
-        }
-        if let Some(db_url) = table.get("account_db_url").and_then(toml::Value::as_str) {
-            if !db_url.trim().is_empty() {
+        if let Some(db_url) = table.get("account_db_url").and_then(toml::Value::as_str)
+            && !db_url.trim().is_empty() {
                 self.account_db_url = Some(db_url.trim().to_string());
             }
-        }
-        if let Some(static_dir) = table.get("static_dir").and_then(toml::Value::as_str) {
-            if !static_dir.trim().is_empty() {
+        if let Some(static_dir) = table.get("static_dir").and_then(toml::Value::as_str)
+            && !static_dir.trim().is_empty() {
                 self.static_dir = Some(PathBuf::from(static_dir.trim()));
             }
-        }
         if let Some(fa) = table.get("frame_ancestors") {
             let parsed = parse_frame_ancestors_value(fa)?;
             if !parsed.is_empty() {
                 self.frame_ancestors = parsed;
             }
         }
-        if let Some(csp) = table.get("csp").and_then(toml::Value::as_table) {
-            if let Some(fa) = csp.get("frame_ancestors") {
+        if let Some(csp) = table.get("csp").and_then(toml::Value::as_table)
+            && let Some(fa) = csp.get("frame_ancestors") {
                 let parsed = parse_frame_ancestors_value(fa)?;
                 if !parsed.is_empty() {
                     self.frame_ancestors = parsed;
                 }
             }
-        }
 
         if let Some(owner_val) = table.get("owner") {
             let parsed: TomlOwner = owner_val.clone().try_into()?;
@@ -426,11 +419,10 @@ impl AppConfig {
                 .as_ref()
                 .is_some_and(|k| !k.trim().is_empty())
                 || seed.api.eq_ignore_ascii_case("faux");
-            if let Some(key) = &seed.api_key {
-                if !key.trim().is_empty() {
+            if let Some(key) = &seed.api_key
+                && !key.trim().is_empty() {
                     out_keys.insert(seed.id.clone(), key.trim().to_string());
                 }
-            }
             out_providers.push(ModelProviderConfig {
                 id: seed.id.clone(),
                 name: seed.name.clone(),
@@ -584,8 +576,8 @@ impl TomlProvider {
                 supports_vision: m.supports_vision,
             })
             .collect();
-        if models.is_empty() {
-            if let Some(mn) = self.model_name.filter(|s| !s.trim().is_empty()) {
+        if models.is_empty()
+            && let Some(mn) = self.model_name.filter(|s| !s.trim().is_empty()) {
                 models.push(ModelOption {
                     id: mn.clone(),
                     label: mn,
@@ -593,7 +585,6 @@ impl TomlProvider {
                     supports_vision: false,
                 });
             }
-        }
         Ok(ProviderSeedConfig {
             name: self.name.unwrap_or_else(|| title_case(&self.id)),
             id: self.id,
@@ -635,8 +626,8 @@ impl TomlLegacyProvider {
                 supports_vision: m.supports_vision,
             })
             .collect();
-        if models.is_empty() {
-            if let Some(mn) = self.model_name.filter(|s| !s.trim().is_empty()) {
+        if models.is_empty()
+            && let Some(mn) = self.model_name.filter(|s| !s.trim().is_empty()) {
                 models.push(ModelOption {
                     id: mn.clone(),
                     label: mn,
@@ -644,7 +635,6 @@ impl TomlLegacyProvider {
                     supports_vision: false,
                 });
             }
-        }
         ProviderSeedConfig {
             id: section.to_string(),
             name: self.name.unwrap_or_else(|| title_case(section)),

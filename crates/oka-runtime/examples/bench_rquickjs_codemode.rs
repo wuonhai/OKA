@@ -3,6 +3,7 @@
 //!   - `Eval`: simple array reduce
 //!   - `ParallelFanOut16`: Promise.all 16 parallel tool calls (memoized replay)
 //!   - `DataTransform(200 rows)`: filter + group-by aggregation
+//!
 //! Plus Pi Durable N=200 CallMemo replay and suspend/resume RSS delta check.
 
 use std::{sync::Arc, time::Instant};

@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
+        mpsc::{self, Receiver},
         Arc,
     },
     thread::{self, JoinHandle},
@@ -56,17 +56,11 @@ pub struct WatchHandle {
 
 impl WatchHandle {
     pub fn recv_timeout(&self, timeout: Duration) -> Option<WatchEvent> {
-        match self.rx.recv_timeout(timeout) {
-            Ok(ev) => Some(ev),
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
-        }
+        self.rx.recv_timeout(timeout).ok()
     }
 
     pub fn try_recv(&self) -> Option<WatchEvent> {
-        match self.rx.try_recv() {
-            Ok(ev) => Some(ev),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
-        }
+        self.rx.try_recv().ok()
     }
 
     pub fn stop(&mut self) {
@@ -145,11 +139,10 @@ fn scan_directory(
             if recursive {
                 scan_directory(root, guard, &path, true, out);
             }
-        } else if ft.is_file() {
-            if let Some(fp) = fingerprint_file(&path) {
+        } else if ft.is_file()
+            && let Some(fp) = fingerprint_file(&path) {
                 out.insert(rel, fp);
             }
-        }
     }
 }
 
@@ -163,11 +156,10 @@ fn scan_target(
 ) -> FxHashMap<String, FileFingerprint> {
     let mut map = FxHashMap::default();
     if is_single_file {
-        if !guard.is_denied_rel(single_rel) {
-            if let Some(fp) = fingerprint_file(target) {
+        if !guard.is_denied_rel(single_rel)
+            && let Some(fp) = fingerprint_file(target) {
                 map.insert(single_rel.to_string(), fp);
             }
-        }
     } else {
         scan_directory(root, guard, target, recursive, &mut map);
     }
@@ -221,12 +213,11 @@ fn diff_snapshots(
                     .filter(|(idx, (_, r_fp))| {
                         !matched_removed[*idx] && r_fp.len == 0 && r_fp.mtime == c_fp.mtime
                     });
-                if let Some((first_idx, (r_path, _))) = candidates.next() {
-                    if candidates.next().is_none() {
+                if let Some((first_idx, (r_path, _))) = candidates.next()
+                    && candidates.next().is_none() {
                         matched_removed[first_idx] = true;
                         rename_from = Some((*r_path).clone());
                     }
-                }
             }
         } else if let Some(c_hash) = c_fp.hash {
             let exact = removed.iter().enumerate().find(|(idx, (_, r_fp))| {
@@ -244,14 +235,13 @@ fn diff_snapshots(
                 matched_removed[idx] = true;
                 rename_from = Some((*r_path).clone());
             }
-        } else if c_fp.mtime.is_some() {
-            if let Some((idx, (r_path, _))) = removed.iter().enumerate().find(|(idx, (_, r_fp))| {
+        } else if c_fp.mtime.is_some()
+            && let Some((idx, (r_path, _))) = removed.iter().enumerate().find(|(idx, (_, r_fp))| {
                 !matched_removed[*idx] && r_fp.len == c_fp.len && r_fp.mtime == c_fp.mtime
             }) {
                 matched_removed[idx] = true;
                 rename_from = Some((*r_path).clone());
             }
-        }
         if let Some(from) = rename_from {
             events.push(WatchEvent {
                 rel_path: c_path.clone(),

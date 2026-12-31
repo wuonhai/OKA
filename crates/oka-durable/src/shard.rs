@@ -72,7 +72,7 @@ impl ShardConfig {
             .map(|n| n.get())
             .unwrap_or(2);
         Self {
-            shard_count: cpus.min(4).max(1),
+            shard_count: cpus.clamp(1, 4),
             data_dir: data_dir.into(),
             strict_sync: false,
             max_batch: 256,
@@ -460,6 +460,7 @@ pub struct CoreShardPool {
 }
 
 impl CoreShardPool {
+    #[allow(clippy::type_complexity)]
     pub fn start(
         cfg: ShardConfig,
         effect_tx: flume::Sender<EffectJob>,
@@ -661,11 +662,10 @@ impl CoreShardPool {
         let mut total = 0;
         for s in &self.shards {
             let (tx, rx) = oneshot::channel();
-            if s.send(CoreCommand::FlushAndEvictIdle { reply: tx }).is_ok() {
-                if let Ok(n) = rx.await {
+            if s.send(CoreCommand::FlushAndEvictIdle { reply: tx }).is_ok()
+                && let Ok(n) = rx.await {
                     total += n;
                 }
-            }
         }
         total
     }
@@ -734,6 +734,7 @@ fn apply_llm_done(
     )
 }
 
+#[allow(clippy::type_complexity)]
 fn dispatch_engine_actions(
     ws_id: WorkspaceId,
     actions: SmallVec<[EngineAction; 16]>,
@@ -810,6 +811,7 @@ fn dispatch_engine_actions(
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn run_shard_loop(
     rx: Receiver<CoreCommand>,
     cfg: ShardConfig,
@@ -891,6 +893,7 @@ fn run_shard_loop(
         for (ws_id, ws_cmds) in by_ws {
             let cmd_count = ws_cmds.len() as u64;
             let mut opened_recovery_actions: SmallVec<[EngineAction; 16]> = SmallVec::new();
+            #[allow(clippy::type_complexity)]
             let mut opened_recovery_wires: SmallVec<[(TaskId, Box<PreparedWireRequest>, ModelKey, OrchestratorRole); 8]> = SmallVec::new();
             let entry = loaded.entry(ws_id).or_insert_with(|| {
                 let db_path = cfg.data_dir.join(format!("{ws_id}.sqlite"));
@@ -918,9 +921,8 @@ fn run_shard_loop(
                                 force_final_answer,
                                 ..
                             } = act
-                            {
-                                if model.api != ProviderApi::Faux {
-                                    if let Ok(Some((w, active_model, role))) =
+                                && model.api != ProviderApi::Faux
+                                    && let Ok(Some((w, active_model, role))) =
                                         assemble_llm_wire_with_options(
                                             &mut wire_cache,
                                             &dtx,
@@ -935,8 +937,6 @@ fn run_shard_loop(
                                             role,
                                         ));
                                     }
-                                }
-                            }
                         }
                         Ok(dtx.earliest_wake_at().unwrap_or(None))
                     })
@@ -974,8 +974,8 @@ fn run_shard_loop(
                 for cmd in ws_cmds {
                     match cmd {
                         CoreCommand::StreamDelta { task_id, attempt, delta, .. } => {
-                            if let Some(r) = &ring {
-                                if r.subscriber_count() > 0 {
+                            if let Some(r) = &ring
+                                && r.subscriber_count() > 0 {
                                     let next = r.latest_seq() + 1;
                                     let payload = serde_json::json!({
                                         "taskId": task_id.0,
@@ -985,12 +985,10 @@ fn run_shard_loop(
                                     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
                                     r.publish(next, format_sse_frame("assistant_delta", next, &bytes));
                                 }
-                            }
-                            if entry.drafts.append(task_id, attempt, &delta, ts) {
-                                if !drafts_to_flush.contains(&task_id) {
+                            if entry.drafts.append(task_id, attempt, &delta, ts)
+                                && !drafts_to_flush.contains(&task_id) {
                                     drafts_to_flush.push(task_id);
                                 }
-                            }
                         }
                         other => filtered.push(other),
                     }
@@ -1034,6 +1032,7 @@ fn run_shard_loop(
                 thread::sleep(cfg.simulated_flush_delay);
             }
 
+            #[allow(clippy::type_complexity)]
             let mut prepared_wires: SmallVec<[(TaskId, Box<PreparedWireRequest>, ModelKey, OrchestratorRole); 8]> = SmallVec::new();
 
             let commit_res = entry.db.atomic_tx_with_counters(|tx, counters| {
@@ -1149,7 +1148,7 @@ fn run_shard_loop(
                             replies.push(PendingReply::Abort(reply, r));
                         }
                         CoreCommand::RunCustomTx { op, reply, .. } => {
-                            drop(dtx);
+                            let _ = dtx;
                             let sp_counters = *counters;
                             let mut local_actions: SmallVec<[EngineAction; 16]> = SmallVec::new();
                             let sp_res = tx
@@ -1202,9 +1201,8 @@ fn run_shard_loop(
                         force_final_answer,
                         ..
                     } = act
-                    {
-                        if model.api != ProviderApi::Faux {
-                            if let Ok(Some((w, active_model, role))) =
+                        && model.api != ProviderApi::Faux
+                            && let Ok(Some((w, active_model, role))) =
                                 assemble_llm_wire_with_options(
                                     &mut entry.wire_cache,
                                     &dtx,
@@ -1219,8 +1217,6 @@ fn run_shard_loop(
                                     role,
                                 ));
                             }
-                        }
-                    }
                 }
                 if will_evict_after && entry.drafts.has_dirty() {
                     entry.drafts.flush_all_dirty(&mut dtx, ts);
@@ -1331,12 +1327,11 @@ pub fn current_process_rss_bytes() -> u64 {
     }
     #[cfg(target_os = "linux")]
     {
-        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
-            if let Some(rss_pages) = statm.split_whitespace().nth(1) {
-                if let Ok(pages) = rss_pages.parse::<u64>() {
-                    return pages * 4096;
-                }
-            }
+        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm")
+            && let Some(rss_pages) = statm.split_whitespace().nth(1)
+            && let Ok(pages) = rss_pages.parse::<u64>()
+        {
+            return pages * 4096;
         }
         0
     }

@@ -1529,14 +1529,13 @@ impl DurableTx for MemDurableStore {
         self.task_flags.insert(rec.id, next_flags);
         if rec.status == TaskStatus::Terminal {
             self.live_tasks.remove(&rec.id);
-            if let Some(owner) = rec.owner_task_id {
-                if let Some(set) = self.live_children.get_mut(&owner) {
+            if let Some(owner) = rec.owner_task_id
+                && let Some(set) = self.live_children.get_mut(&owner) {
                     set.remove(&rec.id);
                     if set.is_empty() {
                         self.live_children.remove(&owner);
                     }
                 }
-            }
             if let Some(set) = self.live_by_conv.get_mut(&rec.conversation_id) {
                 set.remove(&rec.id);
                 if set.is_empty() {
@@ -1903,12 +1902,11 @@ impl DurableTx for MemDurableStore {
             .filter(|i| i.conversation_id == conv_id && i.consumed_at.is_none() && i.priority <= max_prio)
             .min_by_key(|i| (i.priority, i.id))
             .map(|i| i.id);
-        if let Some(id) = target_id {
-            if let Some(rec) = self.inbox.get_mut(&id) {
+        if let Some(id) = target_id
+            && let Some(rec) = self.inbox.get_mut(&id) {
                 rec.consumed_at = Some(now_ms);
                 return Ok(Some(rec.clone()));
             }
-        }
         Ok(None)
     }
 

@@ -463,8 +463,7 @@ impl Policy {
             cell: AdmissionCellKind::UnlistedAddressed,
             ..
         } = mandate.basis
-        {
-            if let Some(src) = self.sources.get(mandate.source_id.as_str()) {
+            && let Some(src) = self.sources.get(mandate.source_id.as_str()) {
                 if !src.is_listened(mandate.scope.as_str()) {
                     return Err("scope_not_listened");
                 }
@@ -472,7 +471,6 @@ impl Policy {
                     return Ok(());
                 }
             }
-        }
 
         self.revalidate_requester_and_cell(mandate)?;
 
@@ -568,8 +566,8 @@ pub fn policy_effects(
         out.push(PolicyEffect::ProactiveDisabled);
     }
     for rule_name in &mandate.matched_rules {
-        let old_r = old.rules.iter().find(|r| &r.name == rule_name);
-        let new_r = now.rules.iter().find(|r| &r.name == rule_name);
+        let old_r = old.rules.iter().find(|r| r.name == rule_name);
+        let new_r = now.rules.iter().find(|r| r.name == rule_name);
         match (old_r, new_r) {
             (Some(o), Some(n)) if o.enabled == n.enabled && o.instructions == n.instructions => {}
             _ => out.push(PolicyEffect::MatchedRuleChanged(rule_name.clone())),

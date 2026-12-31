@@ -25,10 +25,7 @@ impl SseParser {
     /// Feeds a network chunk and invokes `on_event` for every completed SSE frame.
     pub fn feed<F: FnMut(SseEvent)>(&mut self, chunk: &[u8], mut on_event: F) {
         self.buf.extend_from_slice(chunk);
-        loop {
-            let Some(pos) = self.buf.iter().position(|&b| b == b'\n') else {
-                break;
-            };
+        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
             let mut line = self.buf.split_to(pos + 1);
             let mut slice = &line[..line.len() - 1];
             if slice.ends_with(b"\r") {

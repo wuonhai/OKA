@@ -1,0 +1,181 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    name: Security & Repo Hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify no sensitive files or build artifacts tracked
+        shell: bash
+        run: |
+          set -euo pipefail
+          FORBIDDEN_REGEX='(^|/)(dist|target|\.nsh|node_modules)(/|$)|(^|/)(config\.toml|cloud-config\.toml)(\.local)?$|\.local\.toml$|(^|/)\.env(\.[^/]+)?$|\.(exe|dll|pdb|zip|db|sqlite|sqlite-wal|sqlite-shm|sqlite-journal|key|pem|dpapi)$'
+          BAD_FILES="$(git -c core.quotepath=false ls-files | grep -E "${FORBIDDEN_REGEX}" | grep -vE '(^|/)\.env\.example$' || true)"
+          if [ -n "${BAD_FILES}" ]; then
+            echo "::error::Forbidden local config, secret, or build artifact tracked in Git:"
+            echo "${BAD_FILES}"
+            exit 1
+          fi
+          echo "OK: no forbidden files tracked."
+
+      - name: Scan tracked files for leaked secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          SECRET_REGEX='-----BEGIN (RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----|sk-[A-Za-z0-9_-]{32,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}'
+          MATCHES=""
+          while IFS= read -r -d '' file; do
+            case "${file}" in
+              *.lock|*.png|*.jpg|*.jpeg|*.ico|*.webp|*.pdf|*.zip|*.exe|*.dll|*.wasm|*.ttf|*.woff|*.woff2)
+                continue
+                ;;
+            esac
+            if grep -HnE "${SECRET_REGEX}" "${file}" >/tmp/secret_hit.txt 2>/dev/null; then
+              # Only print file path and line number, never echo raw secret values into CI logs.
+              while IFS=: read -r hit_file hit_line _rest; do
+                MATCHES="${MATCHES}${hit_file}:${hit_line}"$'\n'
+              done </tmp/secret_hit.txt
+            fi
+          done < <(git -c core.quotepath=false ls-files -z)
+          rm -f /tmp/secret_hit.txt
+          if [ -n "${MATCHES}" ]; then
+            echo "::error::Potential secret or private key detected at:"
+            echo "${MATCHES}"
+            exit 1
+          fi
+          echo "OK: no secret patterns detected in tracked files."
+
+      - name: Check localize-web.mjs syntax
+        run: node --check scripts/localize-web.mjs
+
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain (with clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace compilation
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Run Clippy lints (warnings as errors)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Install CJK fonts for PDF tests (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      # Optional: enable once existing formatting diffs are cleaned up via `cargo fmt --all`.
+      # - name: Check Rust formatting
+      #   run: cargo fmt --all -- --check
+
+  ui:
+    name: UI (NSH 0.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install NSH CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "${HOME}/.nsh/bin" >> "${GITHUB_PATH}"
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+          export PATH="${HOME}/.nsh/bin:${HOME}/.local/bin:${PATH}"
+          nsh --version
+
+      - name: Type check UI (nsh check)
+        working-directory: ui
+        run: nsh check
+
+      - name: Run UI offline tests (nsh test --offline)
+        working-directory: ui
+        run: nsh test --offline
+
+      - name: Smoke test Web bundle packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd ui && nsh package --target web -o ../dist/ci-web --icon assets/avatar.png)
+          node scripts/localize-web.mjs dist/ci-web/oka/index.html
+          test -f dist/ci-web/oka/index.html
+          test -f dist/ci-web/oka/index.html.br
+          test -f dist/ci-web/oka/index.html.gz
+
+  ci-gate:
+    name: CI Gate
+    runs-on: ubuntu-latest
+    needs: [hygiene, rust, ui]
+    if: always()
+    timeout-minutes: 2
+    steps:
+      - name: Evaluate required CI checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          HYGIENE="${{ needs.hygiene.result }}"
+          RUST="${{ needs.rust.result }}"
+          UI="${{ needs.ui.result }}"
+
+          {
+            echo "### OKA CI Gate Summary"
+            echo ""
+            echo "| Job | Result |"
+            echo "| --- | --- |"
+            echo "| Security & Repo Hygiene | \`${HYGIENE}\` |"
+            echo "| Rust (Ubuntu + Windows) | \`${RUST}\` |"
+            echo "| UI (NSH 0.12) | \`${UI}\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          if [ "${HYGIENE}" != "success" ] || [ "${RUST}" != "success" ] || [ "${UI}" != "success" ]; then
+            echo "::error::CI Gate failed (hygiene=${HYGIENE}, rust=${RUST}, ui=${UI})."
+            exit 1
+          fi
+          echo "All required CI jobs passed."
