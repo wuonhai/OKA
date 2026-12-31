@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::{atomic::Ordering, Arc},
+    time::Instant,
+};
 
 use bytes::Bytes;
 use chrono::{Datelike, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc, Weekday};
@@ -17,13 +20,31 @@ use oka_protocol::{
     Watcher, WatcherDryRunResult, WatcherHistoryRecord, WatcherSourceKind, WatcherStatus,
 };
 use oka_runtime::{find_files, ExecutionEnv};
-use oka_store::{ConversationId, EvalId, ShortName, TaskId, TicketId, TriggerId};
+use oka_store::{
+    append_event_log, format_sse_frame, ConversationId, EvalId, Seq, ShortName, TaskId, TicketId,
+    TriggerId,
+};
 use smallvec::SmallVec;
 
 use crate::{
     governor_store::{list_schedules, save_schedule, save_watcher, SqliteGovernorTx},
-    host_pool::{short_id, HostPool, TenantState},
+    host_pool::{now_ms, short_id, HostPool, TenantState},
 };
+
+/// Synchronous event publisher for verified non-async entrypoints in `alwayson.rs`
+/// (`apply_governor_decision_sync` and `drain_due_outbox`).
+fn publish_event_blocking(pool: &HostPool, tenant: &TenantState, event: &ServerEvent) -> u64 {
+    let seq = tenant.event_seq.fetch_add(1, Ordering::AcqRel) + 1;
+    let payload = serde_json::to_vec(event).unwrap_or_default();
+    let ts = now_ms();
+    let payload_db = payload.clone();
+    let _ = pool.tenant_tx_blocking(tenant, move |tx, _counters, _actions| {
+        append_event_log(tx, Seq(seq), "oka", &payload_db, ts)
+    });
+    let ring = pool.hub.get_or_create(tenant.ws_id);
+    ring.publish(seq, format_sse_frame("oka", seq, &payload));
+    seq
+}
 
 /// Context snapshot supplied to downstream `GovernorRouter` implementations for an active Eval.
 #[derive(Debug, Clone)]
@@ -351,7 +372,7 @@ pub fn apply_governor_decision_sync(
         )
     });
 
-    finish_applied_decision(pool, tenant, res, &gov_err_slot)
+    finish_applied_decision_sync(pool, tenant, res, &gov_err_slot)
 }
 
 /// Non-blocking async variant of `apply_governor_decision_sync` for HTTP routes and
@@ -389,10 +410,10 @@ pub async fn apply_governor_decision(
         })
         .await;
 
-    finish_applied_decision(pool, tenant, res, &gov_err_slot)
+    finish_applied_decision(pool, tenant, res, &gov_err_slot).await
 }
 
-fn finish_applied_decision(
+fn finish_applied_decision_sync(
     pool: &HostPool,
     tenant: &TenantState,
     res: Result<DecisionTxOutput, oka_store::StoreError>,
@@ -402,7 +423,38 @@ fn finish_applied_decision(
         Ok((applied, ticket_id, conversation_id, task_id, slot_acquired, ticket_snap)) => {
             if let Some(t) = ticket_snap {
                 let summary = ticket_to_task_summary(&t);
-                pool.publish_event(tenant, &ServerEvent::TaskProgress { task: summary });
+                publish_event_blocking(pool, tenant, &ServerEvent::TaskProgress { task: summary });
+            }
+            Ok(AppliedDecisionOutcome {
+                applied,
+                ticket_id,
+                conversation_id,
+                task_id,
+                slot_acquired,
+            })
+        }
+        Err(store_err) => {
+            if let Some(ge) = gov_err_slot.lock().expect("gov err lock").take() {
+                Err(ApplyDecisionError::Governor(ge))
+            } else {
+                Err(ApplyDecisionError::Store(store_err))
+            }
+        }
+    }
+}
+
+async fn finish_applied_decision(
+    pool: &HostPool,
+    tenant: &TenantState,
+    res: Result<DecisionTxOutput, oka_store::StoreError>,
+    gov_err_slot: &Arc<std::sync::Mutex<Option<GovernorError>>>,
+) -> Result<AppliedDecisionOutcome, ApplyDecisionError> {
+    match res {
+        Ok((applied, ticket_id, conversation_id, task_id, slot_acquired, ticket_snap)) => {
+            if let Some(t) = ticket_snap {
+                let summary = ticket_to_task_summary(&t);
+                pool.publish_event(tenant, &ServerEvent::TaskProgress { task: summary })
+                    .await;
             }
             Ok(AppliedDecisionOutcome {
                 applied,
@@ -1050,7 +1102,8 @@ pub async fn run_due_schedules(pool: &HostPool, tenant: &TenantState, now_ms: i6
                     schedule_id: sid,
                     action: "fired".into(),
                 },
-            );
+            )
+            .await;
         }
     }
     count
@@ -1164,7 +1217,8 @@ pub async fn ingest_watcher_event(
             kind: format!("{:?}", watcher.source_kind).to_ascii_lowercase(),
             summary: summary.to_string(),
         },
-    );
+    )
+    .await;
     outcome
 }
 
@@ -1266,6 +1320,26 @@ pub async fn tick_governor_evals_async(pool: &HostPool, tenant: &TenantState, no
     count
 }
 
+fn outbox_receipt_event(receipt: &OutboxReceipt) -> ServerEvent {
+    let task_id = receipt
+        .ticket_id
+        .map(|id| format!("tkt_{}", id.0))
+        .unwrap_or_default();
+    ServerEvent::InboxUpdated {
+        task_id: task_id.clone(),
+        thread_id: None,
+        items: vec![InboxItem {
+            id: format!("outbox_{}", receipt.id),
+            task_id,
+            text: receipt.payload.clone(),
+            kind: InboxKind::Queue,
+            position: 0,
+            created_at: receipt.created_at,
+            thread_id: None,
+        }],
+    }
+}
+
 fn deliver_outbox_receipts(
     pool: &HostPool,
     tenant: &TenantState,
@@ -1276,28 +1350,26 @@ fn deliver_outbox_receipts(
         let result = if let Some(adapter) = pool.resolve_outbox_adapter(&receipt.channel_key) {
             adapter.deliver(tenant, receipt)
         } else {
-            pool.publish_event(
-                tenant,
-                &ServerEvent::InboxUpdated {
-                    task_id: receipt
-                        .ticket_id
-                        .map(|id| format!("tkt_{}", id.0))
-                        .unwrap_or_default(),
-                    thread_id: None,
-                    items: vec![InboxItem {
-                        id: format!("outbox_{}", receipt.id),
-                        task_id: receipt
-                            .ticket_id
-                            .map(|id| format!("tkt_{}", id.0))
-                            .unwrap_or_default(),
-                        text: receipt.payload.clone(),
-                        kind: InboxKind::Queue,
-                        position: 0,
-                        created_at: receipt.created_at,
-                        thread_id: None,
-                    }],
-                },
-            );
+            publish_event_blocking(pool, tenant, &outbox_receipt_event(receipt));
+            OutboxDeliveryResult::Delivered
+        };
+        outcomes.push((receipt.id, receipt.ticket_id, result));
+    }
+    outcomes
+}
+
+async fn deliver_outbox_receipts_async(
+    pool: &HostPool,
+    tenant: &TenantState,
+    due: &[OutboxReceipt],
+) -> Vec<(u64, Option<TicketId>, OutboxDeliveryResult)> {
+    let mut outcomes = Vec::with_capacity(due.len());
+    for receipt in due {
+        let result = if let Some(adapter) = pool.resolve_outbox_adapter(&receipt.channel_key) {
+            adapter.deliver(tenant, receipt)
+        } else {
+            pool.publish_event(tenant, &outbox_receipt_event(receipt))
+                .await;
             OutboxDeliveryResult::Delivered
         };
         outcomes.push((receipt.id, receipt.ticket_id, result));
@@ -1399,7 +1471,7 @@ pub async fn drain_due_outbox_async(pool: &HostPool, tenant: &TenantState, now_m
     if due.is_empty() {
         return 0;
     }
-    let outcomes = deliver_outbox_receipts(pool, tenant, &due);
+    let outcomes = deliver_outbox_receipts_async(pool, tenant, &due).await;
     pool.tenant_tx(tenant, move |tx, counters, _actions| {
         commit_outbox_outcomes(tx, counters, outcomes, now_ms)
     })

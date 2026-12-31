@@ -616,7 +616,7 @@ async fn resolve_turn_routing_context(
                                 thread_id: Some(thr_id),
                                 items,
                             },
-                        );
+                        ).await;
                     }
                     return (thr_id.clone(), origin, origin_ts);
                 }
@@ -841,7 +841,7 @@ pub fn spawn_effect_worker(
                                     workspace_db::save_chat_task(tx, &t_db, &tid_db, Some(task_id.0))
                                 })
                                 .await;
-                            pool_c.publish_event(&tenant, &ServerEvent::TaskProgress { task: t_snap });
+                            pool_c.publish_event(&tenant, &ServerEvent::TaskProgress { task: t_snap }).await;
                         }
 
                         let quota_rejection = if pool_c.server_mode == ServerMode::Server {
@@ -954,7 +954,7 @@ pub fn spawn_effect_worker(
                                     pool_stream.publish_event(
                                         &tenant_stream,
                                         &ServerEvent::MessageUpsert { message: emit_msg },
-                                    );
+                                    ).await;
                                     emitted_any = true;
                                     last_emit = Instant::now();
                                 }
@@ -1185,7 +1185,7 @@ pub fn spawn_effect_worker(
                                 pool_c.publish_event(
                                     &tenant,
                                     &ServerEvent::MessageUpsert { message: m.clone() },
-                                );
+                                ).await;
                             }
                         }
 
@@ -1377,7 +1377,7 @@ pub fn spawn_effect_worker(
                                     pool_c.publish_event(
                                         &tenant,
                                         &ServerEvent::DecisionOpen { decision: card },
-                                    );
+                                    ).await;
                                 }
                             }
 
@@ -1433,7 +1433,7 @@ pub fn spawn_effect_worker(
                                     pool_c.publish_event(
                                         &tenant,
                                         &ServerEvent::TaskProgress { task: task_snap },
-                                    );
+                                    ).await;
                                 }
                                 tenant.release_quota_task(task_id);
                                 let _ = tenant.take_account_for_task(task_id);
@@ -1446,7 +1446,7 @@ pub fn spawn_effect_worker(
                                         &ServerEvent::TaskProgress {
                                             task: ticket_to_task_summary(&ticket),
                                         },
-                                    );
+                                    ).await;
                                 }
                             }
                         } else {
@@ -1537,12 +1537,12 @@ pub fn spawn_effect_worker(
                                         })
                                         .await;
                                     if let Some(t_snap) = task_snap_opt {
-                                        pool_c.publish_event(&tenant, &ServerEvent::TaskProgress { task: t_snap });
+                                        pool_c.publish_event(&tenant, &ServerEvent::TaskProgress { task: t_snap }).await;
                                     }
                                     pool_c.publish_event(
                                         &tenant,
                                         &ServerEvent::DecisionOpen { decision: card },
-                                    );
+                                    ).await;
                                 }
                             }
                         }
@@ -1650,7 +1650,7 @@ pub fn spawn_effect_worker(
                                     pool_c.publish_event(
                                         &tenant,
                                         &ServerEvent::MessageUpsert { message: m_evt },
-                                    );
+                                    ).await;
                                     break;
                                 }
                             }
@@ -2256,7 +2256,7 @@ async fn execute_react_message(
             reaction_version: Some(mut_res.reaction_version),
             reactions: mut_res.reactions.clone(),
         },
-    );
+    ).await;
     finish_json(
         serde_json::json!({
             "ok": true,
@@ -2499,7 +2499,7 @@ async fn execute_publish_artifact(
         &ServerEvent::ArtifactPublished {
             artifact: artifact.clone(),
         },
-    );
+    ).await;
 
     finish_json(
         serde_json::json!({
@@ -2605,7 +2605,7 @@ async fn execute_manage_todo(
                             todo_id: todo.id.clone(),
                             action: "created".into(),
                         },
-                    );
+                    ).await;
                     finish_json(serde_json::json!({ "ok": true, "todo": todo }), false)
                 }
                 Ok(Err(e)) => finish_json(serde_json::json!({ "ok": false, "error": e }), true),
@@ -2686,7 +2686,7 @@ async fn execute_manage_todo(
                             todo_id: updated.id.clone(),
                             action: "updated".into(),
                         },
-                    );
+                    ).await;
                     finish_json(serde_json::json!({ "ok": true, "todo": updated }), false)
                 }
                 Ok(Err(e)) => finish_json(serde_json::json!({ "ok": false, "error": e }), true),
@@ -2717,7 +2717,7 @@ async fn execute_manage_todo(
                         todo_id: id,
                         action: "deleted".into(),
                     },
-                );
+                ).await;
                 finish_json(serde_json::json!({ "ok": true }), false)
             } else {
                 finish_json(serde_json::json!({ "ok": false, "error": "todo not found" }), true)
@@ -2865,7 +2865,7 @@ async fn execute_manage_schedule(
                     schedule_id: id,
                     action: "created".into(),
                 },
-            );
+            ).await;
             finish_json(serde_json::json!({ "ok": true, "schedule": sched }), false)
         }
         "pause" | "resume" => {
@@ -2906,7 +2906,7 @@ async fn execute_manage_schedule(
                             schedule_id: id,
                             action: args.action,
                         },
-                    );
+                    ).await;
                     finish_json(serde_json::json!({ "ok": true, "schedule": s }), false)
                 }
                 _ => finish_json(serde_json::json!({ "ok": false, "error": "schedule not found" }), true),
@@ -2928,7 +2928,7 @@ async fn execute_manage_schedule(
                         schedule_id: id,
                         action: "deleted".into(),
                     },
-                );
+                ).await;
                 finish_json(serde_json::json!({ "ok": true }), false)
             } else {
                 finish_json(serde_json::json!({ "ok": false, "error": "schedule not found" }), true)
@@ -3022,7 +3022,7 @@ async fn execute_ask_user(
                                 workspace_db::save_chat_task(tx, &t_db, &thread_id, Some(pid.0))
                             })
                             .await;
-                        pool.publish_event(tenant, &ServerEvent::TaskProgress { task: t_snap });
+                        pool.publish_event(tenant, &ServerEvent::TaskProgress { task: t_snap }).await;
                     }
                 }
                 serde_json::json!({
@@ -3143,18 +3143,18 @@ async fn execute_ask_user(
                 workspace_db::save_chat_task(tx, &t_db, &tid_db, Some(parent_task_id.0))
             })
             .await;
-        pool.publish_event(tenant, &ServerEvent::TaskProgress { task: t_snap });
+        pool.publish_event(tenant, &ServerEvent::TaskProgress { task: t_snap }).await;
     }
     pool.publish_event(
         tenant,
         &ServerEvent::DecisionOpen {
             decision: card,
         },
-    );
+    ).await;
     pool.publish_event(
         tenant,
         &ServerEvent::MessageUpsert { message: dec_msg },
-    );
+    ).await;
 
     ToolCompletion::Park {
         wait: ParkCondition::Signal {

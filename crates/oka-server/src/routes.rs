@@ -1470,7 +1470,7 @@ async fn create_thread_route(
             action: "created".into(),
             thread: Some(thread.clone()),
         },
-    );
+    ).await;
     Ok(Json(thread))
 }
 
@@ -1512,7 +1512,7 @@ async fn update_thread_route(
             action: "updated".into(),
             thread: Some(updated.0.clone()),
         },
-    );
+    ).await;
     Ok(Json(updated.0))
 }
 
@@ -1593,7 +1593,7 @@ async fn delete_thread_route(
             action: "deleted".into(),
             thread: None,
         },
-    );
+    ).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2101,8 +2101,8 @@ async fn send_chat(
                 })
                 .await;
 
-            pool.publish_event(&tenant, &ServerEvent::MessageUpsert { message: user_msg });
-            pool.publish_event(&tenant, &ServerEvent::TaskProgress { task });
+            pool.publish_event(&tenant, &ServerEvent::MessageUpsert { message: user_msg }).await;
+            pool.publish_event(&tenant, &ServerEvent::TaskProgress { task }).await;
             resp_out
         }
         SubmitResult::Queued { inbox_id } => {
@@ -2217,7 +2217,7 @@ async fn send_chat(
                 })
                 .await;
 
-            pool.publish_event(&tenant, &ServerEvent::MessageUpsert { message: user_msg });
+            pool.publish_event(&tenant, &ServerEvent::MessageUpsert { message: user_msg }).await;
             pool.publish_event(
                 &tenant,
                 &ServerEvent::InboxUpdated {
@@ -2225,7 +2225,7 @@ async fn send_chat(
                     thread_id: Some(thread_id.clone()),
                     items: items_for_thread,
                 },
-            );
+            ).await;
             resp_out
         }
         SubmitResult::Duplicate { task_id, inbox_id } => {
@@ -2445,13 +2445,13 @@ async fn stop_chat(
     }
 
     for m in stopped_msgs {
-        pool.publish_event(&tenant, &ServerEvent::MessageUpsert { message: m });
+        pool.publish_event(&tenant, &ServerEvent::MessageUpsert { message: m }).await;
     }
     for t in canceled_tasks_snap {
-        pool.publish_event(&tenant, &ServerEvent::TaskProgress { task: t });
+        pool.publish_event(&tenant, &ServerEvent::TaskProgress { task: t }).await;
     }
     for d in expired_decisions_snap {
-        pool.publish_event(&tenant, &ServerEvent::DecisionResolved { decision: d });
+        pool.publish_event(&tenant, &ServerEvent::DecisionResolved { decision: d }).await;
     }
     if let Some(items) = remaining_inbox_for_thread {
         pool.publish_event(
@@ -2461,7 +2461,7 @@ async fn stop_chat(
                 thread_id: Some(thread_id.clone()),
                 items,
             },
-        );
+        ).await;
     }
 
     Ok(Json(json!({ "ok": true, "threadId": thread_id, "abortedInbox": aborted })))
@@ -2593,7 +2593,7 @@ async fn toggle_reaction(
             reaction_version: Some(mut_res.reaction_version),
             reactions: mut_res.reactions.clone(),
         },
-    );
+    ).await;
     Ok(Json(ReactionUpdateResponse {
         message_id: id,
         thread_id: Some(mut_res.thread_id),
@@ -2648,7 +2648,7 @@ async fn set_my_reaction(
                 reaction_version: Some(mut_res.reaction_version),
                 reactions: mut_res.reactions.clone(),
             },
-        );
+        ).await;
     }
     Ok(Json(ReactionUpdateResponse {
         message_id: id,
@@ -2727,7 +2727,7 @@ async fn promote_inbox(
             thread_id,
             items,
         },
-    );
+    ).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -2978,12 +2978,12 @@ async fn resolve_decision(
         })
         .await;
 
-    pool.publish_event(&tenant, &ServerEvent::DecisionResolved { decision: card });
+    pool.publish_event(&tenant, &ServerEvent::DecisionResolved { decision: card }).await;
     if let Some(rm) = reply_msg {
-        pool.publish_event(&tenant, &ServerEvent::MessageUpsert { message: rm });
+        pool.publish_event(&tenant, &ServerEvent::MessageUpsert { message: rm }).await;
     }
     if let Some(t_snap) = resumed_task_snap {
-        pool.publish_event(&tenant, &ServerEvent::TaskProgress { task: t_snap });
+        pool.publish_event(&tenant, &ServerEvent::TaskProgress { task: t_snap }).await;
     }
     Ok(Json(json!({ "ok": true, "delivery": result })))
 }
@@ -3311,7 +3311,7 @@ async fn batch_delete_artifacts(
                 artifact_id: aid.clone(),
                 thread_id: thr_id.clone(),
             },
-        );
+        ).await;
     }
     Ok(Json(json!({ "ok": true, "deleted": removed.len() })))
 }
@@ -3343,7 +3343,7 @@ async fn delete_artifact(
             artifact_id: id,
             thread_id: thr_id,
         },
-    );
+    ).await;
     Ok(Json(json!({ "ok": true, "deleted": 1 })))
 }
 
@@ -3499,7 +3499,7 @@ async fn create_schedule(
             schedule_id: sched.id.clone(),
             action: "created".into(),
         },
-    );
+    ).await;
     Ok(Json(sched))
 }
 
@@ -3577,7 +3577,7 @@ async fn update_schedule(
             schedule_id: id,
             action: "updated".into(),
         },
-    );
+    ).await;
     Ok(Json(s))
 }
 
@@ -3598,7 +3598,7 @@ async fn delete_schedule_route(
                 schedule_id: id,
                 action: "deleted".into(),
             },
-        );
+        ).await;
     }
     Ok(Json(json!({ "ok": deleted })))
 }
@@ -3696,7 +3696,7 @@ async fn create_todo(
             todo_id: item.id.clone(),
             action: "created".into(),
         },
-    );
+    ).await;
     Ok(Json(item))
 }
 
@@ -3787,7 +3787,7 @@ async fn update_todo(
             todo_id: id,
             action: "updated".into(),
         },
-    );
+    ).await;
     Ok(Json(updated))
 }
 
@@ -3817,7 +3817,7 @@ async fn delete_todo(
                 todo_id: id,
                 action: "deleted".into(),
             },
-        );
+        ).await;
     }
     Ok(Json(json!({ "ok": true })))
 }
@@ -4005,7 +4005,7 @@ async fn write_memory_doc(
             revision: doc.summary.revision,
             source: "api".into(),
         },
-    );
+    ).await;
     Ok(Json(doc))
 }
 
@@ -4031,7 +4031,7 @@ async fn delete_memory_doc(
                 revision: 0,
                 source: "api".into(),
             },
-        );
+        ).await;
     }
     Ok(Json(json!({ "ok": ok })))
 }
@@ -4825,7 +4825,7 @@ async fn toggle_channel(
             channels: all,
             remote,
         },
-    );
+    ).await;
     Ok(Json(view))
 }
 

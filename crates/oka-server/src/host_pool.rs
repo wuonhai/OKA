@@ -1,8 +1,8 @@
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
-        atomic::{AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
@@ -20,8 +20,8 @@ use oka_protocol::*;
 use oka_runtime::{LocalExecutionEnv, RuntimeSandboxPolicy};
 use oka_store::{
     append_event_log, decode_raw_envelope, encode_raw_envelope, format_sse_frame,
-    read_event_log_after, ConversationId, DbCounters, EventRingHub, Seq, ShortName, SqliteVault,
-    TaskId, TicketId, VaultCipher, WorkspaceId,
+    read_event_log_after, ConversationId, DbCounters, EventRing, EventRingHub, Seq, ShortName,
+    SqliteVault, TaskId, TicketId, VaultCipher, WorkspaceId,
 };
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use rustc_hash::FxHashMap;
@@ -508,6 +508,89 @@ impl TenantDomainView {
     }
 }
 
+/// Ensures `EventRing::publish` runs strictly in SQLite commit `seq` order
+/// across concurrent async `HostPool::publish_event` tasks without holding locks across `.await`.
+#[derive(Default)]
+pub(crate) struct RingPublishOrderer {
+    in_order: VecDeque<u64>,
+    ready: BTreeMap<u64, Bytes>,
+}
+
+impl RingPublishOrderer {
+    fn register(&mut self, seq: u64) {
+        self.in_order.push_back(seq);
+    }
+
+    fn complete(&mut self, seq: u64, frame: Bytes, ring: &EventRing) {
+        self.ready.insert(seq, frame);
+        self.drain(ring);
+    }
+
+    fn cancel(&mut self, seq: u64, ring: &EventRing) {
+        if let Some(pos) = self.in_order.iter().position(|&s| s == seq) {
+            self.in_order.remove(pos);
+        }
+        self.ready.remove(&seq);
+        self.drain(ring);
+    }
+
+    fn drain(&mut self, ring: &EventRing) {
+        while let Some(&front) = self.in_order.front() {
+            let Some(frame) = self.ready.remove(&front) else {
+                break;
+            };
+            self.in_order.pop_front();
+            ring.publish(front, frame);
+        }
+    }
+}
+
+struct RingPublishGuard {
+    orderer: Arc<Mutex<RingPublishOrderer>>,
+    ring: Arc<EventRing>,
+    allocated_seq: Arc<AtomicU64>,
+    cancelled: Arc<AtomicBool>,
+    finished: bool,
+}
+
+impl RingPublishGuard {
+    fn complete(mut self, seq: u64, payload: &[u8]) {
+        self.finished = true;
+        let frame = format_sse_frame("oka", seq, payload);
+        self.orderer
+            .lock()
+            .expect("ring publish orderer lock")
+            .complete(seq, frame, &self.ring);
+    }
+
+    fn cancel(mut self) {
+        self.finished = true;
+        self.cancelled.store(true, Ordering::Release);
+        let seq = self.allocated_seq.load(Ordering::Acquire);
+        if seq != 0 {
+            self.orderer
+                .lock()
+                .expect("ring publish orderer lock")
+                .cancel(seq, &self.ring);
+        }
+    }
+}
+
+impl Drop for RingPublishGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.cancelled.store(true, Ordering::Release);
+            let seq = self.allocated_seq.load(Ordering::Acquire);
+            if seq != 0 {
+                self.orderer
+                    .lock()
+                    .expect("ring publish orderer lock")
+                    .cancel(seq, &self.ring);
+            }
+        }
+    }
+}
+
 pub struct TenantState {
     pub ws_id: WorkspaceId,
     pub workspace_dir: PathBuf,
@@ -528,7 +611,8 @@ pub struct TenantState {
     pub quota: Mutex<QuotaLedger>,
     pub active_quota_tasks: Mutex<(HashSet<TaskId>, HashSet<TaskId>)>,
     pub domain: tokio::sync::RwLock<TenantDomainView>,
-    pub event_seq: AtomicU64,
+    pub event_seq: Arc<AtomicU64>,
+    pub(crate) ring_orderer: Arc<Mutex<RingPublishOrderer>>,
     pub last_active_ms: AtomicI64,
 }
 
@@ -912,6 +996,34 @@ impl HostPool {
         Self::new_inner(
             server_mode,
             data_root,
+            None,
+            default_quota,
+            csp,
+            signer.clone(),
+            signer.derive_session_signer(),
+            signer.derive_download_ticket_signer(),
+            signer.derive_vault_master_key(),
+            true,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
+    pub fn new_with_shard_config(
+        server_mode: ServerMode,
+        shard_config: ShardConfig,
+        default_quota: TenantQuota,
+        csp: CspConfig,
+        signer: EmbedTokenSigner,
+    ) -> (Arc<Self>, flume::Receiver<EffectJob>) {
+        let data_root = shard_config.data_dir.clone();
+        Self::new_inner(
+            server_mode,
+            data_root,
+            Some(shard_config),
             default_quota,
             csp,
             signer.clone(),
@@ -938,6 +1050,7 @@ impl HostPool {
         Self::new_inner(
             server_mode,
             data_root,
+            None,
             default_quota,
             csp,
             signer.clone(),
@@ -968,6 +1081,7 @@ impl HostPool {
         Self::new_inner(
             cfg.mode,
             cfg.data_dir.clone(),
+            None,
             TenantQuota::default(),
             cfg.csp_config(),
             embed_signer,
@@ -987,6 +1101,7 @@ impl HostPool {
     fn new_inner(
         server_mode: ServerMode,
         data_root: PathBuf,
+        shard_config: Option<ShardConfig>,
         default_quota: TenantQuota,
         csp: CspConfig,
         signer: EmbedTokenSigner,
@@ -1003,11 +1118,14 @@ impl HostPool {
         let _ = std::fs::create_dir_all(&data_root);
         let hub = Arc::new(EventRingHub::default());
         let (eff_tx, eff_rx) = flume::unbounded::<EffectJob>();
-        let mut cfg = match server_mode {
-            ServerMode::Local => ShardConfig::local(&data_root),
-            ServerMode::Server => ShardConfig::server(&data_root),
-        };
-        cfg.evict_immediately_when_idle = false;
+        let cfg = shard_config.unwrap_or_else(|| {
+            let mut cfg = match server_mode {
+                ServerMode::Local => ShardConfig::local(&data_root),
+                ServerMode::Server => ShardConfig::server(&data_root),
+            };
+            cfg.evict_immediately_when_idle = false;
+            cfg
+        });
         let core = Arc::new(CoreShardPool::start(
             cfg,
             eff_tx,
@@ -1483,7 +1601,8 @@ impl HostPool {
             quota: Mutex::new(QuotaLedger::new(self.default_quota.clone(), ts)),
             active_quota_tasks: Mutex::new((HashSet::new(), HashSet::new())),
             domain: tokio::sync::RwLock::new(domain_view),
-            event_seq: AtomicU64::new(last_seq),
+            event_seq: Arc::new(AtomicU64::new(last_seq)),
+            ring_orderer: Arc::new(Mutex::new(RingPublishOrderer::default())),
             last_active_ms: AtomicI64::new(ts),
         });
         w.insert(ws_id, Arc::clone(&tenant));
@@ -1852,7 +1971,7 @@ impl HostPool {
         self.core.run_in_tx(tenant.ws_id, f).await
     }
 
-    /// Blocking variant of `tenant_tx` for synchronous callers (e.g. `publish_event`).
+    /// Blocking variant of `tenant_tx` retained for verified synchronous callers in `alwayson.rs`.
     pub fn tenant_tx_blocking<F, R>(
         &self,
         tenant: &TenantState,
@@ -1873,16 +1992,66 @@ impl HostPool {
 
     /// Encodes a `ServerEvent` once, appends raw UTF-8 JSON to `event_log` inside
     /// `{ws_id}.sqlite` with monotonic `seq`, and publishes a pre-encoded SSE `Bytes` frame to `EventRing`.
-    pub fn publish_event(&self, tenant: &TenantState, event: &ServerEvent) -> u64 {
-        let seq = tenant.event_seq.fetch_add(1, Ordering::AcqRel) + 1;
+    pub async fn publish_event(&self, tenant: &TenantState, event: &ServerEvent) -> u64 {
         let payload = serde_json::to_vec(event).unwrap_or_default();
         let ts = now_ms();
         let payload_db = payload.clone();
-        let _ = self.tenant_tx_blocking(tenant, move |tx, _counters, _actions| {
-            append_event_log(tx, Seq(seq), "oka", &payload_db, ts)
-        });
         let ring = self.hub.get_or_create(tenant.ws_id);
-        ring.publish(seq, format_sse_frame("oka", seq, &payload));
-        seq
+        let ring_tx = Arc::clone(&ring);
+        let event_seq = Arc::clone(&tenant.event_seq);
+        let orderer_tx = Arc::clone(&tenant.ring_orderer);
+        let allocated_seq = Arc::new(AtomicU64::new(0));
+        let allocated_seq_tx = Arc::clone(&allocated_seq);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled_tx = Arc::clone(&cancelled);
+
+        let guard = RingPublishGuard {
+            orderer: Arc::clone(&tenant.ring_orderer),
+            ring,
+            allocated_seq: Arc::clone(&allocated_seq),
+            cancelled,
+            finished: false,
+        };
+
+        let tx_res = self
+            .tenant_tx(tenant, move |tx, _counters, _actions| {
+                // Allocate strictly monotonic `seq` on the shard thread after any
+                // preceding StreamDelta frames in this batch have updated `ring.latest_seq()`.
+                let ring_latest = ring_tx.latest_seq();
+                let mut cur = event_seq.load(Ordering::Acquire);
+                let seq = loop {
+                    let next = cur.max(ring_latest) + 1;
+                    match event_seq.compare_exchange_weak(
+                        cur,
+                        next,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break next,
+                        Err(actual) => cur = actual,
+                    }
+                };
+                append_event_log(tx, Seq(seq), "oka", &payload_db, ts)?;
+                if !cancelled_tx.load(Ordering::Acquire) {
+                    orderer_tx
+                        .lock()
+                        .expect("ring publish orderer lock")
+                        .register(seq);
+                    allocated_seq_tx.store(seq, Ordering::Release);
+                }
+                Ok(seq)
+            })
+            .await;
+
+        match tx_res {
+            Ok(seq) => {
+                guard.complete(seq, &payload);
+                seq
+            }
+            Err(_) => {
+                guard.cancel();
+                allocated_seq.load(Ordering::Acquire)
+            }
+        }
     }
 }
