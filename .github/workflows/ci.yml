@@ -94,9 +94,8 @@ jobs:
       - name: Check workspace compilation
         run: cargo check --workspace --all-targets --locked
 
-      # Re-enable `-- -D warnings` once existing workspace clippy warnings are cleaned up.
-      - name: Run Clippy lints
-        run: cargo clippy --workspace --all-targets --locked
+      - name: Run Clippy lints (warnings as errors)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Install CJK fonts for PDF tests (Linux)
         if: runner.os == 'Linux'
