@@ -135,7 +135,8 @@ export function HelpSection() {
     ["新建旁聊", "Ctrl + Shift + O"],
     ["展开/收起会话栏", "Ctrl + B"],
     ["打开设置", "Ctrl + ,"],
-    ["收起弹窗 / 灵动岛", "Esc"],
+    ["快捷键速查", "Ctrl + /"],
+    ["收起最上层弹窗 / 菜单", "Esc"],
   ];
   return (
     <SectionGroup>

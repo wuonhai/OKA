@@ -1,8 +1,12 @@
 package httpapi
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/wuonhai/oka/internal/channels"
@@ -226,6 +230,303 @@ func (s *Server) handlePutCompaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, cfg)
+}
+
+func normalizeImportedProviderAPI(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "openai-responses", "responses":
+		return "openai-responses"
+	case "anthropic-messages", "anthropic", "claude":
+		return "anthropic-messages"
+	case "openai-completions", "openai", "":
+		return "openai-completions"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func parseImportedModelsList(v any) []protocol.ModelOption {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]protocol.ModelOption, 0, len(arr))
+	for _, it := range arr {
+		switch m := it.(type) {
+		case string:
+			if id := strings.TrimSpace(m); id != "" {
+				out = append(out, protocol.ModelOption{ID: id, Label: id, ContextWindow: 128000})
+			}
+		case map[string]any:
+			id, _ := m["id"].(string)
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			lbl, _ := m["label"].(string)
+			if strings.TrimSpace(lbl) == "" {
+				lbl = id
+			}
+			ctxWin := uint32(128000)
+			if cw, ok := m["contextWindow"].(float64); ok && cw > 0 {
+				ctxWin = uint32(cw)
+			} else if cw, ok := m["context_window"].(float64); ok && cw > 0 {
+				ctxWin = uint32(cw)
+			}
+			vis, _ := m["supportsVision"].(bool)
+			out = append(out, protocol.ModelOption{ID: id, Label: strings.TrimSpace(lbl), ContextWindow: ctxWin, SupportsVision: vis})
+		}
+	}
+	return out
+}
+
+func (s *Server) handleImportProviders(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireModelUnlocked(w, r)
+	if !ok {
+		return
+	}
+	var req protocol.ImportProvidersRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	raw := strings.TrimSpace(req.Raw)
+	if raw == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "raw JSON is required"})
+		return
+	}
+	var root map[string]any
+	if err := json.Unmarshal([]byte(raw), &root); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON: " + err.Error()})
+		return
+	}
+	type cand struct {
+		idHint string
+		obj    map[string]any
+	}
+	var cands []cand
+	if provs, exists := root["providers"]; exists {
+		switch pv := provs.(type) {
+		case []any:
+			for _, it := range pv {
+				if obj, ok := it.(map[string]any); ok {
+					cands = append(cands, cand{obj: obj})
+				}
+			}
+		case map[string]any:
+			keys := make([]string, 0, len(pv))
+			for k := range pv {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				if obj, ok := pv[k].(map[string]any); ok {
+					cands = append(cands, cand{idHint: k, obj: obj})
+				}
+			}
+		}
+	} else {
+		cands = append(cands, cand{obj: root})
+	}
+
+	strField := func(obj map[string]any, keys ...string) string {
+		for _, k := range keys {
+			if s, ok := obj[k].(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+		return ""
+	}
+	res := protocol.ImportProvidersResponse{Imported: []protocol.ModelProviderConfig{}}
+	for _, c := range cands {
+		id := c.idHint
+		if id == "" {
+			id = strField(c.obj, "id", "name")
+		}
+		id = strings.ToLower(strings.TrimSpace(id))
+		apiRaw := strField(c.obj, "api", "type", "protocol")
+		api := normalizeImportedProviderAPI(apiRaw)
+		baseURL := strField(c.obj, "baseUrl", "base_url", "endpoint", "url")
+		if id == "" {
+			if u, err := url.Parse(baseURL); err == nil && u.Hostname() != "" {
+				id = strings.ToLower(strings.Split(u.Hostname(), ".")[0])
+			}
+		}
+		if id == "" || len(id) > 64 {
+			res.Errors = append(res.Errors, "skipped provider with missing or invalid id")
+			continue
+		}
+		if !strings.EqualFold(api, "faux") {
+			u, err := url.Parse(baseURL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				res.Errors = append(res.Errors, id+": invalid baseUrl")
+				continue
+			}
+		}
+		name := strField(c.obj, "name")
+		if name == "" {
+			name = id
+		}
+		var keyPtr *string
+		if ak := strField(c.obj, "apiKey", "api_key", "key"); ak != "" {
+			kv := ak
+			keyPtr = &kv
+		}
+		en := true
+		if b, ok := c.obj["enabled"].(bool); ok {
+			en = b
+		}
+		models := parseImportedModelsList(c.obj["models"])
+		saved, err := s.Pool.UpsertProvider(tn, protocol.UpsertProviderRequest{
+			ID:      id,
+			Name:    name,
+			API:     api,
+			BaseURL: baseURL,
+			APIKey:  keyPtr,
+			Enabled: &en,
+			Models:  models,
+		})
+		if err != nil {
+			res.Errors = append(res.Errors, id+": "+err.Error())
+			continue
+		}
+		res.Imported = append(res.Imported, saved)
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleParseMCP(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	var req protocol.ParseMCPRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	writeJSON(w, http.StatusOK, extensions.ParseMCPConfig(tn, req.Raw))
+}
+
+func (s *Server) handleImportMCP(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	var req protocol.ImportMCPRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	writeJSON(w, http.StatusOK, extensions.ImportMCPConfig(tn, req))
+}
+
+func (s *Server) handleImportSkill(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(12 << 20); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid multipart upload: " + err.Error()})
+			return
+		}
+		file, hdr, err := r.FormFile("file")
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing file field"})
+			return
+		}
+		defer file.Close()
+		data, err := io.ReadAll(io.LimitReader(file, (12<<20)+1))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if len(data) > 12<<20 {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "skill package too large"})
+			return
+		}
+		nameHint := strings.TrimSpace(r.FormValue("name"))
+		var extraProtected []string
+		if rawProt := strings.TrimSpace(r.FormValue("protectedPaths")); rawProt != "" {
+			if json.Unmarshal([]byte(rawProt), &extraProtected) != nil {
+				for _, p := range strings.Split(rawProt, ",") {
+					if tr := strings.TrimSpace(p); tr != "" {
+						extraProtected = append(extraProtected, tr)
+					}
+				}
+			}
+		}
+		ext := strings.ToLower(filepath.Ext(hdr.Filename))
+		var (
+			detail protocol.SkillDetailView
+			ierr   error
+		)
+		if ext == ".zip" || (len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 3 && data[3] == 4) {
+			detail, ierr = extensions.ImportSkillFromZip(tn, nameHint, data, extraProtected)
+		} else {
+			if nameHint == "" {
+				nameHint = strings.TrimSuffix(filepath.Base(hdr.Filename), ext)
+			}
+			detail, ierr = extensions.ImportSkillMarkdown(tn, nameHint, string(data), extraProtected)
+		}
+		if ierr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": ierr.Error(), "code": "INVALID_SKILL"})
+			return
+		}
+		writeJSON(w, http.StatusOK, detail)
+		return
+	}
+
+	var req protocol.ImportSkillRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	nameHint := ""
+	if req.Name != nil {
+		nameHint = strings.TrimSpace(*req.Name)
+	}
+	var (
+		detail protocol.SkillDetailView
+		ierr   error
+	)
+	switch strings.ToLower(strings.TrimSpace(req.Source)) {
+	case "markdown", "":
+		md := ""
+		if req.RawMarkdown != nil {
+			md = *req.RawMarkdown
+		}
+		detail, ierr = extensions.ImportSkillMarkdown(tn, nameHint, md, req.ProtectedPaths)
+	case "url":
+		u := ""
+		if req.URL != nil {
+			u = *req.URL
+		}
+		detail, ierr = extensions.ImportSkillFromURL(r.Context(), tn, nameHint, u, req.ProtectedPaths)
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported import source; use markdown, url, or multipart file"})
+		return
+	}
+	if ierr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": ierr.Error(), "code": "INVALID_SKILL"})
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) handleReadSkillFile(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	res, err := extensions.ReadSkillFile(tn, r.PathValue("id"), r.PathValue("path"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "INVALID_SKILL_PATH"})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleUsageReport(w http.ResponseWriter, r *http.Request) {
@@ -478,7 +779,7 @@ func (s *Server) handleToggleSkill(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListVault(w http.ResponseWriter, r *http.Request) {
-	tn, _, ok := s.requireTenant(w, r)
+	tn, _, ok := s.requireOwner(w, r)
 	if !ok {
 		return
 	}
@@ -503,7 +804,7 @@ func isReservedVaultName(name string) bool {
 }
 
 func (s *Server) handlePutVault(w http.ResponseWriter, r *http.Request) {
-	tn, _, ok := s.requireTenant(w, r)
+	tn, _, ok := s.requireOwner(w, r)
 	if !ok {
 		return
 	}
@@ -530,7 +831,7 @@ func (s *Server) handlePutVault(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteVault(w http.ResponseWriter, r *http.Request) {
-	tn, _, ok := s.requireTenant(w, r)
+	tn, _, ok := s.requireOwner(w, r)
 	if !ok {
 		return
 	}
@@ -584,7 +885,7 @@ func (s *Server) handleGetSandboxStatus(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleTestSandbox(w http.ResponseWriter, r *http.Request) {
-	tn, _, ok := s.requireTenant(w, r)
+	tn, _, ok := s.requireAdminOrOwnerTenant(w, r)
 	if !ok {
 		return
 	}
@@ -600,7 +901,7 @@ func (s *Server) handleGetTriage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePutTriage(w http.ResponseWriter, r *http.Request) {
-	tn, _, ok := s.requireTenant(w, r)
+	tn, _, ok := s.requireOwner(w, r)
 	if !ok {
 		return
 	}

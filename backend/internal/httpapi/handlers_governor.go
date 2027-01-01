@@ -132,7 +132,7 @@ func (s *Server) handleGetGovernorPolicy(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handlePutGovernorPolicy(w http.ResponseWriter, r *http.Request) {
-	tn, ok := s.requireGovernor(w, r)
+	tn, _, ok := s.requireOwner(w, r)
 	if !ok {
 		return
 	}
@@ -146,7 +146,7 @@ func (s *Server) handlePutGovernorPolicy(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handlePauseGovernor(w http.ResponseWriter, r *http.Request) {
-	tn, ok := s.requireGovernor(w, r)
+	tn, _, ok := s.requireOwner(w, r)
 	if !ok {
 		return
 	}

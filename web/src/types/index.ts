@@ -255,8 +255,8 @@ export interface SendMessageRequest {
 }
 
 export interface SendMessageResponse {
-  action: string;
-  messageId: string;
+  action: "resolved" | (string & {});
+  messageId?: string;
   threadId?: string;
   taskId?: string;
   inboxId?: string;
@@ -543,6 +543,7 @@ export interface ModelRef {
 export interface ModelRoutingConfig {
   primary?: ModelRef | null;
   planner?: ModelRef | null;
+  executor?: ModelRef | null;
   fallback?: ModelRef | null;
   thinkingLevel?: ThinkingLevelConfig;
   webSearch?: WebSearchMode;
@@ -596,6 +597,7 @@ export interface SkillView {
   enabled: boolean;
   source?: string;
   category?: string;
+  protectedPaths?: string[];
 }
 
 export interface SkillDetailView {
@@ -610,6 +612,19 @@ export interface SkillDetailView {
   source: string;
   manualMarkdown: string;
   references: string[];
+  protectedPaths?: string[];
+}
+
+export interface UpsertSkillRequest {
+  name: string;
+  title?: string;
+  description?: string;
+  category?: string;
+  includeInPrompt?: boolean;
+  enabled?: boolean;
+  aliases?: string[];
+  manualMarkdown?: string;
+  protectedPaths?: string[];
 }
 
 export interface MarketConfigField {
@@ -651,10 +666,31 @@ export interface MarketCatalogResponse {
   items: MarketConnectorEntry[];
 }
 
+export interface ConnectorToolMeta {
+  name: string;
+  description?: string;
+  access: "read" | "write" | string;
+  destructiveHint?: boolean;
+  requiresConfirmation?: boolean;
+  source?: string;
+}
+
+export interface ConnectorTestResult {
+  ok: boolean;
+  message?: string;
+  error?: string;
+  tools?: Array<string | { name: string; description?: string }>;
+  toolMetas?: ConnectorToolMeta[];
+}
+
 export interface MarketInstallRequest {
   id: string;
   fields: Record<string, string>;
   enabled?: boolean;
+  readPolicy?: PermissionAction;
+  writePolicy?: PermissionAction;
+  defaultPolicy?: PermissionAction;
+  methodPolicies?: Record<string, PermissionAction>;
 }
 
 export interface MarketInstallResponse {
@@ -682,6 +718,9 @@ export interface ConnectorView {
   authVaultKey?: string | null;
   onlyReviewedTools: boolean;
   reviewedTools: string[];
+  readPolicy?: PermissionAction;
+  writePolicy?: PermissionAction;
+  discoveredTools?: ConnectorToolMeta[];
   methodPolicies: Record<string, PermissionAction>;
   source: string;
 }
@@ -705,6 +744,8 @@ export interface UpsertConnectorRequest {
   apiKey?: string;
   onlyReviewedTools?: boolean;
   reviewedTools?: string[];
+  readPolicy?: PermissionAction;
+  writePolicy?: PermissionAction;
   methodPolicies?: Record<string, PermissionAction>;
   manualMarkdown?: string;
 }
@@ -916,6 +957,67 @@ export type ServerEvent =
         kind?: string;
       };
     };
+
+export interface ParsedMCPServer {
+  id: string;
+  title: string;
+  transport: ConnectorTransport;
+  endpoint?: string | null;
+  command?: string | null;
+  args?: string[];
+  authHeader?: string;
+  authPrefix?: string;
+  hasSecret: boolean;
+  conflict: boolean;
+  summary: string;
+  maskedEnvKeys?: string[];
+}
+
+export interface ParseMCPRequest {
+  raw: string;
+}
+
+export interface ParseMCPResponse {
+  servers: ParsedMCPServer[];
+  errors?: string[];
+}
+
+export interface ImportMCPRequest {
+  raw: string;
+  selectedIds?: string[];
+  overwrite?: boolean;
+  readPolicy?: PermissionAction;
+  writePolicy?: PermissionAction;
+}
+
+export interface ImportMCPResponse {
+  imported: ConnectorView[];
+  skipped?: string[];
+  errors?: string[];
+}
+
+export interface ImportSkillRequest {
+  source: "markdown" | "url";
+  name?: string;
+  rawMarkdown?: string;
+  url?: string;
+  protectedPaths?: string[];
+}
+
+export interface SkillFileContentResponse {
+  path: string;
+  content: string;
+  isMarkdown: boolean;
+}
+
+export interface ImportProvidersRequest {
+  raw: string;
+}
+
+export interface ImportProvidersResponse {
+  imported: ModelProviderConfig[];
+  errors?: string[];
+}
 
 export const STORAGE_KEYS = {
   SERVER_URL: "oka.serverUrl.v1",

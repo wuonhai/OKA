@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	qrcode "github.com/skip2/go-qrcode"
 
@@ -70,14 +71,30 @@ type InboundChatResult struct {
 
 type InboundStartHandler func(ctx context.Context, t *store.Tenant, accountID, provider, text string) (messageID, taskID string, err error)
 type InboundWaitHandler func(ctx context.Context, t *store.Tenant, accountID, provider, text string) (InboundChatResult, error)
+type InboundWaitWithAttachmentsHandler func(ctx context.Context, t *store.Tenant, accountID, provider, text string, attachments []protocol.ChatAttachmentRef) (InboundChatResult, error)
+type ChannelAckBuilder func(ctx context.Context, t *store.Tenant, text string, attachments []protocol.ChatAttachmentRef) string
+type PendingDecisionResolver func(ctx context.Context, t *store.Tenant, replyText string) (label string, handled bool, err error)
 type BindPersistHandler func(ctx context.Context, accountID, provider, extID, displayName string)
 type TenantOpenerFunc func(wsID string) (*store.Tenant, error)
 type TenantAcquirerFunc func(wsID string) (*store.Tenant, func(), error)
 
 const (
-	maxQRSessions     = 2048
-	maxFeishuBindings = 1024
+	maxQRSessions      = 2048
+	maxFeishuBindings  = 1024
+	DefaultILinkCDNURL = "https://novac2c.cdn.weixin.qq.com/c2c"
 )
+
+type wechatTypingTicket struct {
+	Ticket      string
+	ExpiresAtMs int64
+}
+
+type wechatPeer struct {
+	BaseURL      string
+	BotToken     string
+	ToUserID     string
+	ContextToken string
+}
 
 type wechatWorker struct {
 	id     uint64
@@ -115,21 +132,72 @@ type feishuRoute struct {
 }
 
 type Gateway struct {
-	MockEnabled   bool
-	HTTPClient    *http.Client
-	StartInbound  InboundStartHandler
-	WaitInbound   InboundWaitHandler
-	OnBindPersist BindPersistHandler
-	OpenTenant    TenantOpenerFunc
-	AcquireTenant TenantAcquirerFunc
+	MockEnabled                bool
+	HTTPClient                 *http.Client
+	ILinkCDNBaseURL            string
+	StartInbound               InboundStartHandler
+	WaitInbound                InboundWaitHandler
+	WaitInboundWithAttachments InboundWaitWithAttachmentsHandler
+	BuildChannelAck            ChannelAckBuilder
+	ResolvePendingDecision     PendingDecisionResolver
+	OnBindPersist              BindPersistHandler
+	OpenTenant                 TenantOpenerFunc
+	AcquireTenant              TenantAcquirerFunc
 
 	mu             sync.Mutex
 	workerSeq      uint64
 	sessions       map[string]*qrSession
-	wechatWorkers  map[string]wechatWorker    // key: workspaceID
-	feishuClients  map[string]*feishuRuntime  // key: appID:domain
-	feishuBindings map[string]feishuBindEntry // uppercase bindCode -> entry
-	feishuRoutes   map[string]feishuRoute     // openID -> route
+	wechatWorkers  map[string]wechatWorker       // key: workspaceID
+	wechatLastPeer map[string]wechatPeer         // key: workspaceID
+	typingTickets  map[string]wechatTypingTicket // key: wsID:userID
+	feishuClients  map[string]*feishuRuntime     // key: appID:domain
+	feishuBindings map[string]feishuBindEntry    // uppercase bindCode -> entry
+	feishuRoutes   map[string]feishuRoute        // openID -> route
+}
+
+func (g *Gateway) dispatchWithTwoStageAck(
+	ctx context.Context,
+	tn *store.Tenant,
+	text string,
+	attachments []protocol.ChatAttachmentRef,
+	runMain func() string,
+	send func(msg string),
+) {
+	var (
+		sendMu    sync.Mutex
+		finalSent bool
+		cancelAck = func() {}
+		ackDone   chan struct{}
+	)
+	if g.BuildChannelAck != nil {
+		ackCtx, cfn := context.WithTimeout(ctx, 2500*time.Millisecond)
+		cancelAck = cfn
+		ackDone = make(chan struct{})
+		go func() {
+			defer close(ackDone)
+			ackText := strings.TrimSpace(g.BuildChannelAck(ackCtx, tn, text, attachments))
+			if ackText == "" || ackCtx.Err() != nil {
+				return
+			}
+			sendMu.Lock()
+			defer sendMu.Unlock()
+			if finalSent || ackCtx.Err() != nil {
+				return
+			}
+			send(ackText)
+		}()
+	}
+	reply := runMain()
+	cancelAck()
+	sendMu.Lock()
+	finalSent = true
+	if strings.TrimSpace(reply) != "" {
+		send(reply)
+	}
+	sendMu.Unlock()
+	if ackDone != nil {
+		<-ackDone
+	}
 }
 
 func NewGateway(mockEnabled bool) *Gateway {
@@ -137,6 +205,8 @@ func NewGateway(mockEnabled bool) *Gateway {
 		MockEnabled:    mockEnabled,
 		sessions:       make(map[string]*qrSession),
 		wechatWorkers:  make(map[string]wechatWorker),
+		wechatLastPeer: make(map[string]wechatPeer),
+		typingTickets:  make(map[string]wechatTypingTicket),
 		feishuClients:  make(map[string]*feishuRuntime),
 		feishuBindings: make(map[string]feishuBindEntry),
 		feishuRoutes:   make(map[string]feishuRoute),
@@ -194,6 +264,11 @@ func (g *Gateway) sweepExpiredLocked(nowMs int64) {
 			if len(g.feishuBindings) <= maxFeishuBindings {
 				break
 			}
+		}
+	}
+	for k, tk := range g.typingTickets {
+		if tk.ExpiresAtMs <= nowMs {
+			delete(g.typingTickets, k)
 		}
 	}
 }

@@ -70,6 +70,36 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
 		return
 	}
+	if len(req.Attachments) == 0 && strings.TrimSpace(req.Text) != "" {
+		thr := store.MainThreadID
+		if req.ThreadID != nil && strings.TrimSpace(*req.ThreadID) != "" {
+			thr = strings.TrimSpace(*req.ThreadID)
+		}
+		var decID, optsJSON string
+		if err := tn.DB.QueryRow(
+			`SELECT decision_id, options_json FROM decisions WHERE thread_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1`,
+			thr,
+		).Scan(&decID, &optsJSON); err == nil {
+			var opts []protocol.DecisionOption
+			_ = json.Unmarshal([]byte(optsJSON), &opts)
+			if optID, matched := agent.ParseApprovalReply(req.Text, opts); matched {
+				_, _, code, msg := resolveDecisionWithAgent(s.Agent, tn, decID, optID, "", false)
+				if code == http.StatusOK {
+					thrCopy := thr
+					decCopy := decID
+					writeJSON(w, http.StatusOK, protocol.SendMessageResponse{
+						Action:     "resolved",
+						MessageID:  decID,
+						ThreadID:   &thrCopy,
+						DecisionID: &decCopy,
+					})
+					return
+				}
+				writeJSON(w, code, map[string]any{"error": msg})
+				return
+			}
+		}
+	}
 	res, err := s.Agent.SendUserMessage(r.Context(), tn, ac.AccountID, req, "")
 	if err != nil {
 		writeAccountErr(w, err)
@@ -184,6 +214,7 @@ func (s *Server) handleChatReset(w http.ResponseWriter, r *http.Request) {
 	_, _ = tn.DB.Exec(`DELETE FROM turn_entries WHERE thread_id = ?`, thr)
 	_, _ = tn.DB.Exec(`DELETE FROM thread_compactions WHERE thread_id = ?`, thr)
 	tn.TurnEntryRev.Add(1)
+	s.Agent.ClearSessionGrants(tn.WorkspaceID, thr)
 	s.Agent.InvalidatePrefixCache(tn.WorkspaceID, thr)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -475,6 +506,67 @@ func (s *Server) handlePromoteInbox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": items})
 }
 
+func decisionResolutionLabel(optionID, customText string, skip bool, grantScope string) (label string, approved bool, grantSession bool) {
+	if skip {
+		return "已跳过", false, false
+	}
+	opt := strings.ToLower(strings.TrimSpace(optionID))
+	switch opt {
+	case "approve_session":
+		switch {
+		case strings.HasPrefix(grantScope, "mcp:") && strings.HasSuffix(grantScope, ":read"):
+			return "本次对话允许此外部工具读取", true, true
+		case strings.HasPrefix(grantScope, "mcp:") && strings.HasSuffix(grantScope, ":write"):
+			return "本次对话允许此外部工具写入", true, true
+		case grantScope == "protected_write":
+			return "本次对话允许修改受保护文件", true, true
+		default:
+			return "本次对话允许", true, true
+		}
+	case "approve":
+		return "仅本次允许", true, false
+	case "reject":
+		return "已拒绝", false, false
+	}
+	if ct := strings.TrimSpace(customText); ct != "" {
+		return ct, !strings.Contains(opt, "reject"), false
+	}
+	if opt != "" {
+		return optionID, !strings.Contains(opt, "reject"), false
+	}
+	return "已确认", true, false
+}
+
+func resolveDecisionWithAgent(eng *agent.Engine, tn *store.Tenant, id string, optionID, customText string, skip bool) (protocol.DecisionCard, bool, int, string) {
+	scope := eng.GetDecisionGrantScope(id)
+	lbl, approved, grantSession := decisionResolutionLabel(optionID, customText, skip, scope)
+	res, err := tn.DB.Exec(`UPDATE decisions SET status='resolved', resolution_label=? WHERE decision_id=? AND status='pending'`, lbl, id)
+	if err != nil {
+		return protocol.DecisionCard{}, false, http.StatusInternalServerError, err.Error()
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		var curStatus string
+		if qerr := tn.DB.QueryRow(`SELECT status FROM decisions WHERE decision_id=?`, id).Scan(&curStatus); qerr == nil {
+			return protocol.DecisionCard{}, false, http.StatusConflict, "decision already resolved"
+		}
+		return protocol.DecisionCard{}, false, http.StatusNotFound, "decision not found"
+	}
+	eng.SignalDecision(id, agent.DecisionResolution{Approved: approved, GrantSession: grantSession, Skipped: skip, Label: lbl})
+	decs, _ := agent.ListDecisions(tn)
+	for _, d := range decs {
+		if d.DecisionID == id {
+			_, _ = tn.Ring.PublishDurable(tn.DB, "decision.resolved", map[string]any{"decision": d})
+			return d, true, http.StatusOK, lbl
+		}
+	}
+	return protocol.DecisionCard{DecisionID: id, ResolutionLabel: &lbl, Status: protocol.DecisionResolved}, false, http.StatusOK, lbl
+}
+
+func (s *Server) resolveDecisionForTenant(tn *store.Tenant, id string, optionID, customText string, skip bool) (protocol.DecisionCard, bool, int, string) {
+	return resolveDecisionWithAgent(s.Agent, tn, id, optionID, customText, skip)
+}
+
 func (s *Server) handleResolveDecision(w http.ResponseWriter, r *http.Request) {
 	tn, _, ok := s.requireTenant(w, r)
 	if !ok {
@@ -483,42 +575,27 @@ func (s *Server) handleResolveDecision(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req protocol.ResolveDecisionRequest
 	_ = decodeJSON(r, &req)
-	lbl := "已跳过"
-	if !req.Skip {
-		if req.CustomText != nil && strings.TrimSpace(*req.CustomText) != "" {
-			lbl = strings.TrimSpace(*req.CustomText)
-		} else if req.OptionID != nil && *req.OptionID != "" {
-			lbl = *req.OptionID
-		} else {
-			lbl = "已确认"
-		}
+	optID, customText := "", ""
+	if req.OptionID != nil {
+		optID = *req.OptionID
 	}
-	res, err := tn.DB.Exec(`UPDATE decisions SET status='resolved', resolution_label=? WHERE decision_id=? AND status='pending'`, lbl, id)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+	if req.CustomText != nil {
+		customText = *req.CustomText
+	}
+	d, found, code, msg := s.resolveDecisionForTenant(tn, id, optID, customText, req.Skip)
+	if code == http.StatusConflict {
+		writeJSON(w, code, map[string]any{"error": msg, "code": "ALREADY_RESOLVED"})
 		return
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		var curStatus string
-		if qerr := tn.DB.QueryRow(`SELECT status FROM decisions WHERE decision_id=?`, id).Scan(&curStatus); qerr == nil {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": "decision already resolved", "code": "ALREADY_RESOLVED", "status": curStatus})
-			return
-		}
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "decision not found"})
+	if code != http.StatusOK {
+		writeJSON(w, code, map[string]any{"error": msg})
 		return
 	}
-	approved := !req.Skip && (req.OptionID == nil || !strings.Contains(strings.ToLower(*req.OptionID), "reject"))
-	s.Agent.SignalDecision(id, agent.DecisionResolution{Approved: approved, Skipped: req.Skip, Label: lbl})
-	decs, _ := agent.ListDecisions(tn)
-	for _, d := range decs {
-		if d.DecisionID == id {
-			_, _ = tn.Ring.PublishDurable(tn.DB, "decision.resolved", map[string]any{"decision": d})
-			writeJSON(w, http.StatusOK, d)
-			return
-		}
+	if found {
+		writeJSON(w, http.StatusOK, d)
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "decisionId": id, "resolutionLabel": lbl})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "decisionId": id, "resolutionLabel": msg})
 }
 
 func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
@@ -545,7 +622,7 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRestoreSnapshot(w http.ResponseWriter, r *http.Request) {
-	tn, _, ok := s.requireTenant(w, r)
+	tn, _, ok := s.requireAdminOrOwnerTenant(w, r)
 	if !ok {
 		return
 	}

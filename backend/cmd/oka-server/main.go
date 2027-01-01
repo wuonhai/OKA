@@ -96,6 +96,14 @@ func main() {
 
 	signer := auth.NewTokenSigner(masterSecret)
 	api := httpapi.NewServer(cfg, pool, accStore, signer, staticDir)
+	for _, wsID := range pool.ListWorkspaceIDs() {
+		if tn, rel, err := pool.Acquire(wsID); err == nil {
+			if n, rerr := api.Agent.RecoverTenant(appCtx, tn); rerr == nil && n > 0 {
+				log.Printf("recovered %d interrupted task(s) in workspace %s", n, wsID)
+			}
+			rel()
+		}
+	}
 	if n := pool.HydrateScheduleWakeups(); n > 0 {
 		log.Printf("hydrated %d workspace AlwaysOn schedule wakeup(s)", n)
 	}

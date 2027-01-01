@@ -10,6 +10,7 @@ import {
   type UserProfile,
 } from "../types/index.ts";
 import { createSimpleStore } from "./createStore.ts";
+import type { SettingsSectionId } from "./uiStore.ts";
 
 export const DEFAULT_PROFILE: UserProfile = {
   userName: "你",
@@ -99,4 +100,60 @@ export function isAdminPanelVisible(s: AuthState = authStore.getState()): boolea
   const hosted = (s.authInfo?.authMode ?? s.bootstrap.authMode) === "account_hosted";
   const role = getAccountRole(s);
   return hosted && (role === "owner" || role === "admin");
+}
+
+export type SettingsRoleTier = "user" | "admin" | "owner" | "local_byok";
+
+export interface SettingsVisibility {
+  tier: SettingsRoleTier;
+  primary: SettingsSectionId[];
+  admin: SettingsSectionId[];
+  system: SettingsSectionId[];
+  /** When true (local_byok), `system` sections sit inside a collapsed "高级与系统" group. */
+  collapsibleSystem: boolean;
+  footer: SettingsSectionId[];
+  all: Set<SettingsSectionId>;
+}
+
+export function getSettingsVisibility(s: AuthState = authStore.getState()): SettingsVisibility {
+  const hosted = (s.authInfo?.authMode ?? s.bootstrap.authMode) === "account_hosted";
+  const role = getAccountRole(s);
+
+  let tier: SettingsRoleTier = "local_byok";
+  if (hosted && s.authMode === "account") {
+    if (role === "owner") tier = "owner";
+    else if (role === "admin") tier = "admin";
+    else tier = "user";
+  }
+
+  let primary: SettingsSectionId[];
+  let admin: SettingsSectionId[] = [];
+  let system: SettingsSectionId[] = [];
+  let collapsibleSystem = false;
+  const footer: SettingsSectionId[] = ["help"];
+
+  if (tier === "user") {
+    primary = ["appearance", "connectors", "skills", "channels", "memory", "usage"];
+  } else if (tier === "admin") {
+    primary = ["appearance", "connectors", "skills", "channels", "memory", "usage"];
+    admin = ["admin", "sandbox", "data"];
+  } else if (tier === "owner") {
+    primary = ["appearance", "models", "connectors", "skills", "channels", "memory", "usage"];
+    admin = ["admin", "sandbox", "data"];
+    system = ["vault", "triage"];
+  } else {
+    primary = ["appearance", "models", "connectors", "skills", "channels", "memory", "usage"];
+    system = ["sandbox", "vault", "triage", "data"];
+    collapsibleSystem = true;
+  }
+
+  return {
+    tier,
+    primary,
+    admin,
+    system,
+    collapsibleSystem,
+    footer,
+    all: new Set([...primary, ...admin, ...system, ...footer]),
+  };
 }

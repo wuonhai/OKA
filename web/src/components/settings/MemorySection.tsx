@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Pill } from "../../design/controls.tsx";
+import { Icon } from "../../design/icons.tsx";
+import { cn, formatTime } from "../../lib/utils.ts";
 import { useStore } from "../../store/createStore.ts";
 import { api, getConnectionVersion } from "../../store/index.ts";
 import { showToast } from "../../store/uiStore.ts";
@@ -10,6 +12,8 @@ export function MemorySection() {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [content, setContent] = useState("");
   const [newPath, setNewPath] = useState("");
+  const [snapshotsOpen, setSnapshotsOpen] = useState(false);
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const openSeqRef = useRef(0);
   const openAbortRef = useRef<AbortController | null>(null);
 
@@ -18,6 +22,14 @@ export function MemorySection() {
       openAbortRef.current?.abort();
     };
   }, []);
+
+  const loadSnapshots = async () => {
+    const ver = getConnectionVersion();
+    const res = await api.listMemorySnapshots();
+    if (ver !== getConnectionVersion()) return;
+    if (res.ok) workspaceStore.setState({ memorySnapshots: res.data ?? [] });
+    else showToast(res.error);
+  };
 
   const openDoc = async (path: string) => {
     const reqId = ++openSeqRef.current;
@@ -88,7 +100,7 @@ export function MemorySection() {
       </div>
 
       {selectedPath ? (
-        <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3.5">
+        <div className="animate-panel-in flex flex-col gap-2 rounded-2xl border border-border bg-card p-3.5">
           <div className="flex items-center justify-between">
             <span className="font-mono text-xs font-semibold text-foreground">{selectedPath}</span>
             <div className="flex gap-1.5">
@@ -126,6 +138,61 @@ export function MemorySection() {
           />
         </div>
       ) : null}
+
+      <div className="rounded-2xl bg-[#ededee] dark:bg-muted">
+        <button
+          type="button"
+          data-testid="memory-snapshots-toggle"
+          aria-expanded={snapshotsOpen}
+          onClick={() => {
+            const next = !snapshotsOpen;
+            setSnapshotsOpen(next);
+            if (next) void loadSnapshots();
+          }}
+          className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-xs font-semibold text-foreground"
+        >
+          <span>历史快照与回滚</span>
+          <Icon
+            name="chevronRight"
+            size={14}
+            className={cn("text-muted-foreground transition-transform duration-150", snapshotsOpen && "rotate-90")}
+          />
+        </button>
+        {snapshotsOpen ? (
+          <div className="animate-panel-in flex flex-col gap-2 border-t border-border/70 px-4 py-3">
+            {ws.memorySnapshots.map((snap) => (
+              <div key={snap.id} className="flex items-center justify-between gap-2 rounded-xl bg-background/80 px-3 py-2 text-xs">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium text-foreground">{snap.reason || snap.label || snap.id}</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {formatTime(snap.createdAt)} · {snap.docCount} 份文档
+                  </div>
+                </div>
+                <Pill
+                  disabled={rollingBackId === snap.id}
+                  label={rollingBackId === snap.id ? "回滚中…" : "回滚"}
+                  onClick={async () => {
+                    setRollingBackId(snap.id);
+                    try {
+                      const r = await api.rollbackMemory(snap.id);
+                      if (r.ok) {
+                        showToast("已回滚到历史快照");
+                        const list = await api.listMemoryDocs();
+                        if (list.ok) workspaceStore.setState({ memoryDocs: list.data ?? [] });
+                      } else showToast(r.error);
+                    } finally {
+                      setRollingBackId(null);
+                    }
+                  }}
+                />
+              </div>
+            ))}
+            {!ws.memorySnapshots.length ? (
+              <p className="py-2 text-center text-xs text-muted-foreground">暂无记忆快照</p>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

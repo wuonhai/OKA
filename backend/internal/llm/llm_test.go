@@ -1,9 +1,16 @@
 package llm
 
 import (
+	"context"
+	"encoding/json"
+	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/wuonhai/oka/internal/protocol"
 )
 
 func TestDSHFourBucketPricingNoDoubleSubtraction(t *testing.T) {
@@ -39,4 +46,64 @@ func TestOpenAICompletionsSSEDecoder4BucketUsage(t *testing.T) {
 	if res.Usage.UncachedInputTokens != 200 || res.Usage.CacheReadTokens != 700 || res.Usage.CacheWriteTokens != 100 || res.Usage.OutputTokens != 50 {
 		t.Fatalf("unexpected usage: %+v", res.Usage)
 	}
+}
+
+func TestLLMMultimodalImagePayloadAndTextFallback(t *testing.T) {
+	img := ImageAttachment{MimeType: "image/png", DataBase64: "iVBORw0KGgo="}
+	msgs := []ChatTurnMessage{{Role: "user", Content: "describe this", Images: []ImageAttachment{img}}}
+
+	// Ensure Images is excluded from JSON serialization (never persisted to SQLite turn_entries).
+	rawMsg, err := json.Marshal(msgs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawMsg), "iVBORw0KGgo=") || strings.Contains(string(rawMsg), "Images") {
+		t.Fatalf("Images leaked into serialized ChatTurnMessage JSON: %s", string(rawMsg))
+	}
+
+	checkProtocol := func(name, api, wantBodySub, sseResp string) {
+		t.Run(name, func(t *testing.T) {
+			var captured string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				captured = string(b)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, sseResp)
+			}))
+			defer srv.Close()
+
+			cl := NewClient()
+			_, err := cl.StreamChat(context.Background(), StreamRequest{
+				Provider: protocol.ModelProviderConfig{ID: "p1", API: api, BaseURL: srv.URL + "/v1"},
+				APIKey:   "test-offline-key",
+				ModelID:  "vision-1",
+				Messages: msgs,
+			})
+			if err != nil {
+				t.Fatalf("StreamChat(%s) error: %v", name, err)
+			}
+			if !strings.Contains(captured, wantBodySub) {
+				t.Fatalf("protocol %s payload missing %q; got: %s", name, wantBodySub, captured)
+			}
+		})
+	}
+
+	checkProtocol(
+		"openai_completions",
+		"openai-completions",
+		`"image_url":{"url":"data:image/png;base64,iVBORw0KGgo="},"type":"image_url"`,
+		"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+	)
+	checkProtocol(
+		"openai_responses",
+		"openai-responses",
+		`"type":"input_image"`,
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+	)
+	checkProtocol(
+		"anthropic_messages",
+		"anthropic-messages",
+		`"source":{"data":"iVBORw0KGgo=","media_type":"image/png","type":"base64"}`,
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+	)
 }

@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { createContext, useContext, useEffect, useRef } from "react";
 import { cn } from "../lib/utils.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { OkaLogoMark } from "./OkaDoneGlyph.tsx";
@@ -29,7 +29,7 @@ export function Avatar({
     <div
       style={{ width: size, height: size }}
       className={cn(
-        "flex shrink-0 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-black/8 dark:bg-[#1e222b] dark:ring-white/10",
+        "flex shrink-0 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-black/8 dark:bg-[#2b2c2e] dark:ring-white/10",
         className,
       )}
     >
@@ -48,6 +48,7 @@ export function Pill({
   testId,
   className,
   type = "button",
+  title,
 }: {
   label: string;
   onClick?: () => void;
@@ -58,10 +59,12 @@ export function Pill({
   testId?: string;
   className?: string;
   type?: "button" | "submit";
+  title?: string;
 }) {
   return (
     <button
       type={type}
+      title={title}
       data-testid={testId}
       disabled={disabled}
       onClick={onClick}
@@ -70,7 +73,7 @@ export function Pill({
         primary
           ? "bg-foreground text-background hover:opacity-90"
           : danger
-            ? "bg-destructive/12 text-destructive hover:bg-destructive/20"
+            ? "bg-destructive text-destructive-foreground hover:opacity-90"
             : "bg-muted text-foreground hover:bg-black/8 dark:hover:bg-white/12",
         className,
       )}
@@ -164,49 +167,175 @@ export function SectionGroup({ children, className }: { children: React.ReactNod
   );
 }
 
+export function TrackingPulse({
+  active = true,
+  colorClass = "bg-emerald-500",
+  className,
+  label,
+}: {
+  active?: boolean;
+  colorClass?: string;
+  className?: string;
+  label?: string;
+}) {
+  return (
+    <span
+      role={label ? "status" : undefined}
+      aria-label={label}
+      className={cn("relative inline-flex size-2 shrink-0 items-center justify-center", className)}
+    >
+      {active ? (
+        <span className={cn("animate-pulse-breathe absolute inset-0 rounded-full opacity-60", colorClass)} />
+      ) : null}
+      <span className={cn("relative size-2 rounded-full", active ? colorClass : "bg-muted-foreground/45")} />
+    </span>
+  );
+}
+
+export function UsageMeter({
+  percent,
+  colorClass = "bg-primary",
+  className,
+  label,
+}: {
+  percent: number;
+  colorClass?: string;
+  className?: string;
+  label?: string;
+}) {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  return (
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={clamped}
+      className={cn("h-1.5 overflow-hidden rounded-full bg-black/10 dark:bg-white/15", className)}
+    >
+      <div
+        className={cn("animate-meter-fill h-full rounded-full transition-[width] duration-300", colorClass)}
+        style={{ width: `${clamped}%` }}
+      />
+    </div>
+  );
+}
+
+// Stitch PR #3: Modal stack using depth context + sequence so Escape closes ONLY
+// the topmost modal whether nested inside JSX (child effects fire before parent) or siblings.
+const ModalDepthContext = createContext(0);
+interface StackEntry {
+  token: symbol;
+  depth: number;
+  seq: number;
+}
+const modalStack: StackEntry[] = [];
+let modalSeq = 0;
+
+// Shared Escape-layer interceptors for floating popovers (GlassSelect, ContextMenu)
+// so Escape always closes the topmost floating layer before any ModalShell,
+// regardless of window listener registration order.
+const escapeInterceptors: symbol[] = [];
+
+export function registerEscapeLayer(): () => void {
+  const layer = Symbol("escape-layer");
+  escapeInterceptors.push(layer);
+  return () => {
+    const idx = escapeInterceptors.lastIndexOf(layer);
+    if (idx >= 0) escapeInterceptors.splice(idx, 1);
+  };
+}
+
+export function isTopEscapeLayer(layer?: symbol): boolean {
+  if (!escapeInterceptors.length) return true;
+  if (!layer) return false;
+  return escapeInterceptors[escapeInterceptors.length - 1] === layer;
+}
+
+export function hasEscapeLayer(): boolean {
+  return escapeInterceptors.length > 0;
+}
+
+function isTopModal(token: symbol): boolean {
+  if (!modalStack.length) return false;
+  let top = modalStack[0];
+  for (let i = 1; i < modalStack.length; i++) {
+    const cur = modalStack[i];
+    if (cur.depth > top.depth || (cur.depth === top.depth && cur.seq > top.seq)) {
+      top = cur;
+    }
+  }
+  return top.token === token;
+}
+
 export function ModalShell({
   onClose,
   children,
   className,
   testId,
   label,
+  role = "dialog",
 }: {
   onClose: () => void;
   children: React.ReactNode;
   className?: string;
   testId?: string;
   label?: string;
+  role?: "dialog" | "alertdialog";
 }) {
+  const depth = useContext(ModalDepthContext);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
+    const token = Symbol("modal");
+    modalStack.push({ token, depth, seq: ++modalSeq });
+    const prevFocus = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (hasEscapeLayer() || !isTopModal(token)) return;
+        e.preventDefault();
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      const idx = modalStack.findIndex((e) => e.token === token);
+      if (idx >= 0) modalStack.splice(idx, 1);
+      if (prevFocus && typeof prevFocus.focus === "function" && prevFocus.isConnected) {
+        try {
+          prevFocus.focus({ preventScroll: true });
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [depth]);
 
   return (
-    <div
-      data-testid={testId}
-      role="dialog"
-      aria-modal="true"
-      aria-label={label}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-3 backdrop-blur-[2px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <ModalDepthContext.Provider value={depth + 1}>
       <div
-        className={cn(
-          "animate-pop-in flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-[26px] border border-border bg-card shadow-2xl",
-          className,
-        )}
+        data-testid={testId}
+        role={role}
+        aria-modal="true"
+        aria-label={label}
+        className="animate-scrim-in fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 backdrop-blur-[2px]"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
       >
-        {children}
+        <div
+          className={cn(
+            "animate-dialog-in flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-[26px] border border-border bg-card shadow-2xl",
+            className,
+          )}
+        >
+          {children}
+        </div>
       </div>
-    </div>
+    </ModalDepthContext.Provider>
   );
 }

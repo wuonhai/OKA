@@ -14,11 +14,17 @@ import type {
   ChatSnapshotResponse,
   ChatThread,
   CompactionConfig,
+  ConnectorTestResult,
   ConnectorView,
   CreateAccountRequest,
   DiscoverModelsRequest,
   DiscoverModelsResult,
   DocumentPreviewPayload,
+  ImportMCPRequest,
+  ImportMCPResponse,
+  ImportProvidersRequest,
+  ImportProvidersResponse,
+  ImportSkillRequest,
   LoginResponse,
   MarketCatalogResponse,
   MarketConnectorEntry,
@@ -29,6 +35,8 @@ import type {
   MemorySnapshot,
   ModelProviderConfig,
   ModelRoutingConfig,
+  ParseMCPRequest,
+  ParseMCPResponse,
   PromoteMode,
   ProviderTestResult,
   ReactionUpdateResponse,
@@ -43,6 +51,7 @@ import type {
   SendMessageRequest,
   SendMessageResponse,
   SkillDetailView,
+  SkillFileContentResponse,
   SkillView,
   TodoItem,
   TriagePolicy,
@@ -51,6 +60,7 @@ import type {
   UpdateProfileRequest,
   UpsertConnectorRequest,
   UpsertProviderRequest,
+  UpsertSkillRequest,
   UsageReport,
   VaultSecretMeta,
   WatcherDryRunResult,
@@ -186,6 +196,8 @@ export function createEndpoints(ctx: HttpContext) {
     testProvider: (id: string) => apiRequest<ProviderTestResult>(ctx, `/v1/models/providers/${encodeURIComponent(id)}/test`, { method: "POST" }),
     discoverModels: (req: DiscoverModelsRequest) =>
       apiRequest<DiscoverModelsResult>(ctx, "/v1/models/discover", { method: "POST", body: JSON.stringify(req) }),
+    importProviders: (req: ImportProvidersRequest) =>
+      apiRequest<ImportProvidersResponse>(ctx, "/v1/models/providers/import", { method: "POST", body: JSON.stringify(req) }),
     getRouting: () => apiRequest<ModelRoutingConfig>(ctx, "/v1/models/routing"),
     putRouting: (req: ModelRoutingConfig) => apiRequest<ModelRoutingConfig>(ctx, "/v1/models/routing", { method: "PUT", body: JSON.stringify(req) }),
     getCompaction: () => apiRequest<CompactionConfig>(ctx, "/v1/models/compaction"),
@@ -198,12 +210,17 @@ export function createEndpoints(ctx: HttpContext) {
     deleteConnector: (id: string) => apiRequest<{ ok: boolean }>(ctx, `/v1/connectors/${encodeURIComponent(id)}`, { method: "DELETE" }),
     toggleConnector: (id: string) =>
       apiRequest<ConnectorView | (Partial<ConnectorView> & { id: string; enabled: boolean })>(ctx, `/v1/connectors/${encodeURIComponent(id)}/toggle`, { method: "POST" }),
-    testConnector: (id: string) => apiRequest<{ ok: boolean; message?: string; error?: string }>(ctx, `/v1/connectors/${encodeURIComponent(id)}/test`, { method: "POST" }),
-    listMarketConnectors: (params: { q?: string; category?: string; featured?: boolean; limit?: number } = {}, signal?: AbortSignal) => {
+    testConnector: (id: string) => apiRequest<ConnectorTestResult>(ctx, `/v1/connectors/${encodeURIComponent(id)}/test`, { method: "POST" }),
+    parseMCP: (req: ParseMCPRequest) =>
+      apiRequest<ParseMCPResponse>(ctx, "/v1/connectors/parse-mcp", { method: "POST", body: JSON.stringify(req) }),
+    importMCP: (req: ImportMCPRequest) =>
+      apiRequest<ImportMCPResponse>(ctx, "/v1/connectors/import-mcp", { method: "POST", body: JSON.stringify(req) }),
+    listMarketConnectors: (params: { q?: string; category?: string; featured?: boolean; installed?: boolean; limit?: number } = {}, signal?: AbortSignal) => {
       const sp = new URLSearchParams();
       if (params.q) sp.set("q", params.q);
       if (params.category) sp.set("category", params.category);
       if (params.featured) sp.set("featured", "true");
+      if (params.installed) sp.set("installed", "true");
       if (params.limit) sp.set("limit", String(params.limit));
       const qs = sp.toString();
       return apiRequest<MarketCatalogResponse>(ctx, `/v1/market/connectors${qs ? `?${qs}` : ""}`, { signal });
@@ -216,7 +233,18 @@ export function createEndpoints(ctx: HttpContext) {
     // Skills & Vault
     listSkills: () => apiRequest<SkillView[]>(ctx, "/v1/skills"),
     getSkill: (id: string) => apiRequest<SkillDetailView>(ctx, `/v1/skills/${encodeURIComponent(id)}`),
-    upsertSkill: (req: Partial<SkillDetailView>) => apiRequest<SkillDetailView>(ctx, "/v1/skills", { method: "POST", body: JSON.stringify(req) }),
+    upsertSkill: (req: Partial<UpsertSkillRequest & SkillDetailView>) => apiRequest<SkillDetailView>(ctx, "/v1/skills", { method: "POST", body: JSON.stringify(req) }),
+    importSkill: (req: ImportSkillRequest | FormData) =>
+      req instanceof FormData
+        ? apiRequest<SkillDetailView>(ctx, "/v1/skills/import", { method: "POST", body: req })
+        : apiRequest<SkillDetailView>(ctx, "/v1/skills/import", { method: "POST", body: JSON.stringify(req) }),
+    getSkillFile: (id: string, filePath: string) => {
+      const encodedPath = filePath.split("/").map(encodeURIComponent).join("/");
+      return apiRequest<SkillFileContentResponse>(
+        ctx,
+        `/v1/skills/${encodeURIComponent(id)}/files/${encodedPath}`,
+      );
+    },
     deleteSkill: (id: string) => apiRequest<{ ok: boolean }>(ctx, `/v1/skills/${encodeURIComponent(id)}`, { method: "DELETE" }),
     toggleSkill: (id: string) =>
       apiRequest<SkillView | (Partial<SkillView> & { id: string; enabled: boolean })>(ctx, `/v1/skills/${encodeURIComponent(id)}/toggle`, { method: "POST" }),

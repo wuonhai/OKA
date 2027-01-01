@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { GLASS_CLASS } from "../../design/glass.ts";
+import { ModalShell, Pill, RoundButton } from "../../design/controls.tsx";
 import { Icon } from "../../design/icons.tsx";
 import { cn, formatShortQuota, formatThreadDate } from "../../lib/utils.ts";
 import { authStore, getAccountQuota } from "../../store/authStore.ts";
@@ -10,172 +10,75 @@ import {
   deleteThread,
   logout,
   selectThread,
-  updateRouting,
   updateThread,
 } from "../../store/index.ts";
-import { getActiveModelRef, settingsStore } from "../../store/settingsStore.ts";
-import { openByokModal, openSettings, showToast } from "../../store/uiStore.ts";
+import type { ChatThread } from "../../types/index.ts";
 
 export function SidebarAccountBadge() {
   const auth = useStore(authStore);
-  const settings = useStore(settingsStore);
-  const [menuOpen, setMenuOpen] = useState(false);
-
   const isAccount = auth.authMode === "account";
   const quota = getAccountQuota(auth);
-  const active = getActiveModelRef(settings);
-
-  const selectable = useMemo(() => {
-    const rows: Array<{ providerId: string; providerName: string; modelId: string; label: string; isPrimary: boolean }> = [];
-    for (const p of settings.providers) {
-      if (!p.enabled) continue;
-      for (const m of p.models) {
-        rows.push({
-          providerId: p.id,
-          providerName: p.name,
-          modelId: m.id,
-          label: m.label || m.id,
-          isPrimary: active?.provider.id === p.id && active?.modelId === m.id,
-        });
-      }
-    }
-    return rows;
-  }, [settings.providers, active]);
 
   return (
     <div
       data-testid="sidebar-account-badge"
-      className="relative flex flex-col gap-1.5 rounded-2xl border border-border bg-card p-2.5"
+      className="flex items-center justify-between gap-2 rounded-2xl border border-border bg-card px-3 py-2.5"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-xs font-semibold text-foreground">
           {isAccount
             ? auth.authInfo?.username || "云端账号"
             : auth.connected ? "本地 BYOK 模式" : "本机直连 BYOK"}
-        </span>
-        {isAccount ? (
-          !auth.isEmbed ? (
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="shrink-0 cursor-pointer rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-medium text-foreground hover:opacity-80"
-            >
-              退出登录
-            </button>
-          ) : null
-        ) : (
-          <button
-            type="button"
-            onClick={() => authStore.setState({ authScreenVisible: true, authError: null })}
-            className="shrink-0 cursor-pointer rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-medium text-foreground hover:opacity-80"
-          >
-            登录账号
-          </button>
-        )}
-      </div>
-
-      {isAccount ? (
-        <span className="truncate text-[11px] text-muted-foreground">
-          {formatShortQuota(quota)}
-        </span>
-      ) : (
-        <div className="relative">
-          <button
-            type="button"
-            data-testid="sidebar-model-switcher"
-            onClick={() => setMenuOpen((v) => !v)}
-            className="flex h-7 w-full cursor-pointer items-center justify-between gap-1.5 rounded-lg bg-muted/80 px-2 text-[11px] font-medium text-foreground hover:bg-muted"
-          >
-            <span className="min-w-0 flex-1 truncate text-left">
-              {active ? active.modelId : "未配置模型 · 点击配置"}
-            </span>
-            <Icon name="chevronDown" size={13} className="text-muted-foreground" />
-          </button>
-
-          {menuOpen ? (
-            <>
-              <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
-              <div
-                className={cn(
-                  "animate-pop-in absolute bottom-9 left-0 z-50 flex w-[228px] flex-col gap-0.5 rounded-2xl border border-white/25 p-1.5 dark:border-white/12",
-                  GLASS_CLASS.menu,
-                )}
-              >
-                <div className="oka-thin-scroll max-h-48 overflow-y-auto">
-                  {selectable.map((item) => (
-                    <button
-                      key={`${item.providerId}:${item.modelId}`}
-                      type="button"
-                      onClick={async () => {
-                        setMenuOpen(false);
-                        if (!item.isPrimary) {
-                          const r = await updateRouting({
-                            ...(settings.routing ?? {}),
-                            primary: { providerId: item.providerId, modelId: item.modelId },
-                            planner: { providerId: item.providerId, modelId: item.modelId },
-                          });
-                          if (r.ok) showToast(`已切换为 ${item.modelId}`);
-                          else showToast(r.error);
-                        }
-                      }}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left hover:bg-black/6 dark:hover:bg-white/10"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-medium text-foreground">{item.label}</div>
-                        <div className="truncate text-[10px] text-muted-foreground">{item.providerName}</div>
-                      </div>
-                      {item.isPrimary ? <Icon name="check" size={13} className="text-primary" /> : null}
-                    </button>
-                  ))}
-                </div>
-                {selectable.length ? <hr className="my-1 border-border" /> : null}
-                {active ? (
-                  <button
-                    type="button"
-                    onClick={() => { setMenuOpen(false); openByokModal(active.provider); }}
-                    className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 text-xs font-medium text-foreground hover:bg-black/6 dark:hover:bg-white/10"
-                  >
-                    <Icon name="cpu" size={13} />
-                    <span>编辑当前供应商…</span>
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() => { setMenuOpen(false); openByokModal(null); }}
-                  className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 text-xs font-medium text-foreground hover:bg-black/6 dark:hover:bg-white/10"
-                >
-                  <Icon name="plus" size={13} />
-                  <span>添加 / 探索模型…</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setMenuOpen(false); openSettings("models"); }}
-                  className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 text-xs font-medium text-foreground hover:bg-black/6 dark:hover:bg-white/10"
-                >
-                  <Icon name="settings" size={13} />
-                  <span>打开模型中心</span>
-                </button>
-              </div>
-            </>
-          ) : null}
         </div>
+        <div className="oka-tabular truncate text-[11px] text-muted-foreground">
+          {isAccount ? formatShortQuota(quota) : "模型与配置位于设置中"}
+        </div>
+      </div>
+      {isAccount ? (
+        !auth.isEmbed ? (
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="shrink-0 cursor-pointer rounded-full bg-muted px-2.5 py-1 text-[11px] font-medium text-foreground hover:opacity-80"
+          >
+            退出登录
+          </button>
+        ) : null
+      ) : (
+        <button
+          type="button"
+          onClick={() => authStore.setState({ authScreenVisible: true, authError: null })}
+          className="shrink-0 cursor-pointer rounded-full bg-muted px-2.5 py-1 text-[11px] font-medium text-foreground hover:opacity-80"
+        >
+          登录账号
+        </button>
       )}
     </div>
   );
 }
 
-export const ThreadsPanel = React.memo(function ThreadsPanel({ onSelect }: { onSelect?: () => void }) {
+export const ThreadsPanel = React.memo(function ThreadsPanel({
+  onSelect,
+  onClose,
+}: {
+  onSelect?: () => void;
+  onClose?: () => void;
+}) {
   const threads = useStore(chatStore, (s) => s.threads);
   const activeThreadId = useStore(chatStore, (s) => s.activeThreadId);
   const [showArchived, setShowArchived] = useState(false);
+  const [searchQ, setSearchQ] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<ChatThread | null>(null);
 
   const list = useMemo(() => {
+    const q = searchQ.trim().toLowerCase();
     return threads
       .filter((t) => Boolean(t.archived) === showArchived)
+      .filter((t) => !q || t.title.toLowerCase().includes(q))
       .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt);
-  }, [threads, showArchived]);
+  }, [threads, showArchived, searchQ]);
 
   const handleSelect = (id: string) => {
     selectThread(id);
@@ -183,7 +86,7 @@ export const ThreadsPanel = React.memo(function ThreadsPanel({ onSelect }: { onS
   };
 
   return (
-    <div className="flex h-full w-full flex-col bg-background px-2.5 py-3">
+    <div className="animate-panel-in flex h-full w-full flex-col bg-background px-2.5 py-3">
       <div className="mb-2 flex items-center justify-between px-1.5">
         <span className="text-sm font-semibold text-foreground">聊天</span>
         <div className="flex items-center gap-1">
@@ -208,7 +111,40 @@ export const ThreadsPanel = React.memo(function ThreadsPanel({ onSelect }: { onS
           >
             <Icon name="newChat" size={14} />
           </button>
+          {onClose ? (
+            <button
+              type="button"
+              data-testid="threads-collapse-btn"
+              aria-label="收起聊天列表"
+              title="收起聊天列表"
+              onClick={onClose}
+              className="flex size-7 cursor-pointer items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Icon name="chevronLeft" size={15} />
+            </button>
+          ) : null}
         </div>
+      </div>
+
+      <div className="mb-2 flex items-center gap-1.5 rounded-xl bg-muted/80 px-2.5 py-1.5">
+        <Icon name="search" size={13} className="shrink-0 text-muted-foreground" />
+        <input
+          data-testid="threads-search"
+          value={searchQ}
+          onChange={(e) => setSearchQ(e.target.value)}
+          placeholder="筛选会话…"
+          className="h-5 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
+        />
+        {searchQ ? (
+          <button
+            type="button"
+            aria-label="清空筛选"
+            onClick={() => setSearchQ("")}
+            className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-card hover:text-foreground"
+          >
+            <Icon name="close" size={11} />
+          </button>
+        ) : null}
       </div>
 
       <button
@@ -236,7 +172,7 @@ export const ThreadsPanel = React.memo(function ThreadsPanel({ onSelect }: { onS
             <div
               key={t.id}
               className={cn(
-                "group relative flex h-9 items-center rounded-xl px-2.5 text-sm transition",
+                "group relative flex min-h-9 items-center rounded-xl px-2.5 py-1 text-sm transition",
                 active ? "bg-muted font-medium text-foreground" : "text-foreground/85 hover:bg-muted/60",
               )}
             >
@@ -269,39 +205,44 @@ export const ThreadsPanel = React.memo(function ThreadsPanel({ onSelect }: { onS
                     {t.pinned ? <Icon name="pin" size={11} className="shrink-0 text-primary" /> : null}
                     <span className="truncate text-[13px]">{t.title}</span>
                   </button>
-                  <span className="ml-1 shrink-0 text-[10px] text-muted-foreground group-hover:hidden">
+                  <span className="ml-1 shrink-0 text-[10px] text-muted-foreground sm:group-hover:hidden sm:group-focus-within:hidden">
                     {formatThreadDate(t.updatedAt)}
                   </span>
-                  <div className="ml-1 hidden shrink-0 items-center gap-0.5 group-hover:flex">
+                  <div className="ml-1 flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
                     <button
                       type="button"
+                      aria-label={t.pinned ? "取消置顶" : "置顶"}
                       title={t.pinned ? "取消置顶" : "置顶"}
                       onClick={() => void updateThread(t.id, { pinned: !t.pinned })}
-                      className="cursor-pointer rounded p-1 text-muted-foreground hover:bg-card hover:text-foreground"
+                      className="flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground"
                     >
                       <Icon name="pin" size={12} />
                     </button>
                     <button
                       type="button"
+                      aria-label="重命名"
                       title="重命名"
                       onClick={() => { setEditingId(t.id); setEditingTitle(t.title); }}
-                      className="cursor-pointer rounded p-1 text-muted-foreground hover:bg-card hover:text-foreground"
+                      className="flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground"
                     >
                       <Icon name="newChat" size={12} />
                     </button>
                     <button
                       type="button"
+                      aria-label={t.archived ? "恢复" : "归档"}
                       title={t.archived ? "恢复" : "归档"}
                       onClick={() => void updateThread(t.id, { archived: !t.archived })}
-                      className="cursor-pointer rounded p-1 text-muted-foreground hover:bg-card hover:text-foreground"
+                      className="flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground"
                     >
                       <Icon name="archive" size={12} />
                     </button>
                     <button
                       type="button"
+                      data-testid={`thread-delete-${t.id}`}
+                      aria-label={`删除 ${t.title}`}
                       title="删除"
-                      onClick={() => void deleteThread(t.id)}
-                      className="cursor-pointer rounded p-1 text-muted-foreground hover:bg-card hover:text-destructive"
+                      onClick={() => setPendingDelete(t)}
+                      className="flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-destructive"
                     >
                       <Icon name="trash" size={12} />
                     </button>
@@ -313,12 +254,43 @@ export const ThreadsPanel = React.memo(function ThreadsPanel({ onSelect }: { onS
         })}
         {!list.length ? (
           <p className="px-3 py-4 text-center text-xs text-muted-foreground">
-            {showArchived ? "暂无已归档对话" : "暂无旁聊"}
+            {searchQ.trim() ? "未找到匹配的旁聊" : showArchived ? "暂无已归档对话" : "暂无旁聊"}
           </p>
         ) : null}
       </div>
 
       <SidebarAccountBadge />
+
+      {pendingDelete ? (
+        <ModalShell
+          role="alertdialog"
+          testId="thread-delete-confirm"
+          label="删除旁聊"
+          onClose={() => setPendingDelete(null)}
+          className="max-w-[360px]"
+        >
+          <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+            <h3 className="text-sm font-semibold text-foreground">删除旁聊</h3>
+            <RoundButton icon="close" label="取消" onClick={() => setPendingDelete(null)} />
+          </div>
+          <div className="flex flex-col gap-4 p-5 text-xs text-muted-foreground">
+            <p>确定删除「{pendingDelete.title}」吗？删除后无法恢复。</p>
+            <div className="flex justify-end gap-2">
+              <Pill label="取消" onClick={() => setPendingDelete(null)} />
+              <Pill
+                danger
+                testId="thread-delete-confirm-btn"
+                label="确认删除"
+                onClick={() => {
+                  const id = pendingDelete.id;
+                  setPendingDelete(null);
+                  void deleteThread(id);
+                }}
+              />
+            </div>
+          </div>
+        </ModalShell>
+      ) : null}
     </div>
   );
 });

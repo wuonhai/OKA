@@ -1,5 +1,6 @@
 import React from "react";
-import { Pill, SectionGroup } from "../../design/controls.tsx";
+import { Pill, SectionGroup, UsageMeter } from "../../design/controls.tsx";
+import { GlassSelect } from "../../design/Select.tsx";
 import { formatQuotaSummary } from "../../lib/utils.ts";
 import { authStore, getAccountQuota, getAccountRole } from "../../store/authStore.ts";
 import { useStore } from "../../store/createStore.ts";
@@ -77,9 +78,7 @@ export function GeneralSection({
           <span>输入缓存命中率</span>
           <span className="text-muted-foreground">{cacheRatio}%</span>
         </div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-black/10 dark:bg-white/15">
-          <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${cacheRatio}%` }} />
-        </div>
+        <UsageMeter percent={cacheRatio} label="输入缓存命中率" />
         <span className="text-xs text-muted-foreground">已缓存 {usage.totalCacheReadTokens} tokens</span>
       </button>
 
@@ -107,18 +106,20 @@ export function GeneralSection({
               ))}
             </div>
           </div>
-          <div className="flex items-center justify-between py-3">
-            <span className="text-sm text-foreground">字体缩放</span>
-            <select
+          <div className="flex items-center justify-between gap-3 py-3">
+            <span className="min-w-0 flex-1 text-sm text-foreground">字体缩放</span>
+            <GlassSelect
+              aria-label="字体缩放"
               value={ui.fontScale}
-              onChange={(e) => applyAppearance(ui.theme, e.target.value as FontScaleChoice)}
-              className="h-8 rounded-lg bg-background px-2 text-xs text-foreground outline-none"
-            >
-              <option value="0.9">紧凑 (90%)</option>
-              <option value="1">默认 (100%)</option>
-              <option value="1.1">大 (110%)</option>
-              <option value="1.2">超大 (120%)</option>
-            </select>
+              onChange={(v) => applyAppearance(ui.theme, v as FontScaleChoice)}
+              options={[
+                { value: "0.9", label: "紧凑 (90%)" },
+                { value: "1", label: "默认 (100%)" },
+                { value: "1.1", label: "大 (110%)" },
+                { value: "1.2", label: "超大 (120%)" },
+              ]}
+              className="w-[144px]"
+            />
           </div>
         </SectionGroup>
       </div>

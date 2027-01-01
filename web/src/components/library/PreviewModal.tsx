@@ -2,31 +2,42 @@ import React, { useEffect, useMemo, useState } from "react";
 import { ModalShell, Pill, RoundButton } from "../../design/controls.tsx";
 import { cn, exportCsv, formatBytes, isSafeResourceUrl } from "../../lib/utils.ts";
 import { chatStore } from "../../store/chatStore.ts";
+import { useStore } from "../../store/createStore.ts";
 import { api, downloadArtifact, getConnectionVersion, selectThread } from "../../store/index.ts";
 import { showToast, uiStore } from "../../store/uiStore.ts";
 import type { Artifact, DocumentPreviewPayload } from "../../types/index.ts";
 import { MarkdownContent } from "../chat/MarkdownContent.tsx";
 
+const SHEET_PAGE_SIZE = 200;
+
 export function PreviewModal({
   artifact,
   data,
   onClose,
+  inline = false,
 }: {
   artifact: Artifact;
   data: DocumentPreviewPayload;
   onClose: () => void;
+  inline?: boolean;
 }) {
+  const viewportWidth = useStore(uiStore, (s) => s.viewportWidth);
+  const splitOpen = useStore(uiStore, (s) => s.splitOpen);
   const [preview, setPreview] = useState<DocumentPreviewPayload>(data);
   const [sheetIdx, setSheetIdx] = useState<number>(data.sheet?.sheetIndex ?? 0);
+  const [sheetOffset, setSheetOffset] = useState<number>(data.sheet?.offset ?? 0);
   const [sheetLoading, setSheetLoading] = useState(false);
   const [pageIdx, setPageIdx] = useState(0);
   const [mdView, setMdView] = useState<"rendered" | "source">("rendered");
+  const [zoomPct, setZoomPct] = useState(100);
 
   useEffect(() => {
     setPreview(data);
     setSheetIdx(data.sheet?.sheetIndex ?? 0);
+    setSheetOffset(data.sheet?.offset ?? 0);
     setPageIdx(0);
     setMdView("rendered");
+    setZoomPct(100);
   }, [data]);
 
   const fileName = preview.title || artifact.title || "";
@@ -54,22 +65,29 @@ export function PreviewModal({
   }, [preview.mode, preview.text, preview.markdown, activeSheet, mdContent, htmlContent, pages]);
 
   const totalRows = preview.sheet?.totalRows ?? activeSheet?.rows?.length ?? 0;
+  const loadedRows = activeSheet?.rows?.length ?? 0;
   const colCount = activeSheet?.headers?.length ?? activeSheet?.rows?.[0]?.length ?? 0;
   const lineCount =
     preview.text === undefined ? 0 : preview.text.length === 0 ? 0 : preview.text.split(/\r?\n/).length;
 
-  const handleSelectRemoteSheet = async (idx: number) => {
+  const fetchSheetPage = async (idx: number, offset: number) => {
     setSheetIdx(idx);
-    if (preview.sheets?.length && !sheetNamesFromPayload.length) return;
+    setSheetOffset(offset);
+    if (preview.sheets?.length && !sheetNamesFromPayload.length && offset === 0) return;
     setSheetLoading(true);
     const ver = getConnectionVersion();
     try {
-      const res = await api.previewArtifact(artifact.id, { sheetIndex: idx, offset: 0, limit: 200 });
+      const res = await api.previewArtifact(artifact.id, {
+        sheetIndex: idx,
+        offset,
+        limit: SHEET_PAGE_SIZE,
+      });
       if (ver !== getConnectionVersion()) return;
       if (res.ok && res.data) {
         setPreview(res.data);
+        setSheetOffset(res.data.sheet?.offset ?? offset);
       } else if (!res.ok) {
-        showToast(res.error || "切换工作表失败");
+        showToast(res.error || "加载工作表失败");
       }
     } finally {
       setSheetLoading(false);
@@ -81,21 +99,60 @@ export function PreviewModal({
       ? sheetNamesFromPayload
       : sheets.map((s, idx) => s.name || `工作表 ${idx + 1}`);
 
-  return (
-    <ModalShell testId="preview-modal" label={fileName} onClose={onClose} className="h-[86dvh] max-w-[920px]">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+  const canPaginateSheet = totalRows > SHEET_PAGE_SIZE || sheetOffset > 0;
+  const hasPrevRows = sheetOffset > 0;
+  const hasNextRows = sheetOffset + loadedRows < totalRows;
+  const zoomSupported = preview.mode === "markdown" || preview.mode === "text" || preview.mode === "image" || preview.mode === "pdf_pages";
+
+  const content = (
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-card">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold text-foreground">{fileName}</h2>
           <p className="text-xs text-muted-foreground">{artifact.mime} · {formatBytes(artifact.size)}</p>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {zoomSupported ? (
+            <div className="mr-1 flex items-center gap-0.5 rounded-full bg-muted px-1 py-0.5">
+              <RoundButton
+                size={24}
+                glyph={13}
+                icon="zoomOut"
+                label="缩小"
+                disabled={zoomPct <= 60}
+                onClick={() => setZoomPct((z) => Math.max(60, z - 20))}
+              />
+              <button
+                type="button"
+                onClick={() => setZoomPct(100)}
+                className="min-w-[38px] cursor-pointer text-center font-mono text-[11px] text-foreground"
+              >
+                {zoomPct}%
+              </button>
+              <RoundButton
+                size={24}
+                glyph={13}
+                icon="zoomIn"
+                label="放大"
+                disabled={zoomPct >= 200}
+                onClick={() => setZoomPct((z) => Math.min(200, z + 20))}
+              />
+            </div>
+          ) : null}
+          {viewportWidth >= 980 ? (
+            <Pill
+              label={splitOpen && inline ? "全屏弹窗" : "分屏对话"}
+              icon="sidebar"
+              onClick={() => uiStore.setState((p) => ({ splitOpen: !p.splitOpen }))}
+            />
+          ) : null}
           {artifact.threadId ? (
             <Pill
               label="定位原消息"
               onClick={() => {
                 selectThread(artifact.threadId!);
                 if (artifact.messageId) chatStore.setState({ jumpMessageId: artifact.messageId });
-                uiStore.setState({ route: "chat", preview: null });
+                uiStore.setState({ route: "chat", preview: null, splitOpen: false });
               }}
             />
           ) : null}
@@ -150,17 +207,20 @@ export function PreviewModal({
                 {mdView === "rendered" ? "查看源码" : "渲染视图"}
               </button>
             </div>
-            {mdView === "rendered" ? (
-              <MarkdownContent text={mdContent} />
-            ) : (
-              <pre className="whitespace-pre-wrap break-words rounded-xl border border-border bg-muted/40 p-4 font-mono text-xs leading-relaxed text-foreground">
-                {mdContent}
-              </pre>
-            )}
+            <div style={zoomPct !== 100 ? { fontSize: `${zoomPct}%` } : undefined}>
+              {mdView === "rendered" ? (
+                <MarkdownContent text={mdContent} />
+              ) : (
+                <pre className="whitespace-pre-wrap break-words rounded-xl border border-border bg-muted/40 p-4 font-mono text-xs leading-relaxed text-foreground">
+                  {mdContent}
+                </pre>
+              )}
+            </div>
           </div>
         ) : (preview.mode === "text" || preview.mode === "download_only") && isDocx && preview.text !== undefined ? (
           <div
             data-testid="preview-docx-paper"
+            style={zoomPct !== 100 ? { fontSize: `${zoomPct}%` } : undefined}
             className="mx-auto w-full max-w-[740px] rounded-2xl border border-border bg-background px-8 py-7 shadow-sm"
           >
             {preview.text
@@ -185,7 +245,10 @@ export function PreviewModal({
                 共 {lineCount} 行
               </span>
             </div>
-            <pre className="whitespace-pre-wrap break-words rounded-xl border border-border bg-muted/30 p-4 font-mono text-[13px] leading-[1.7] text-foreground">
+            <pre
+              style={zoomPct !== 100 ? { fontSize: `${Math.round(13 * (zoomPct / 100))}px` } : undefined}
+              className="whitespace-pre-wrap break-words rounded-xl border border-border bg-muted/30 p-4 font-mono text-[13px] leading-[1.7] text-foreground"
+            >
               {preview.text}
             </pre>
           </div>
@@ -197,8 +260,13 @@ export function PreviewModal({
             className="h-full min-h-[420px] w-full rounded-xl border border-border bg-white"
           />
         ) : preview.mode === "image" && preview.imageUrl && isSafeResourceUrl(preview.imageUrl, true) ? (
-          <div className="flex flex-1 items-center justify-center">
-            <img src={preview.imageUrl} alt={fileName} className="max-h-full max-w-full rounded-xl object-contain" />
+          <div className="flex flex-1 items-center justify-center overflow-auto">
+            <img
+              src={preview.imageUrl}
+              alt={fileName}
+              style={zoomPct !== 100 ? { transform: `scale(${zoomPct / 100})`, transformOrigin: "center center" } : undefined}
+              className="max-h-full max-w-full rounded-xl object-contain transition-transform duration-150"
+            />
           </div>
         ) : preview.mode === "video" && preview.videoUrl && isSafeResourceUrl(preview.videoUrl, false) ? (
           <video src={preview.videoUrl} controls className="max-h-full w-full rounded-xl bg-black" />
@@ -210,33 +278,50 @@ export function PreviewModal({
                 className="rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground"
               >
                 共 {totalRows} 行 · {colCount} 列
+                {canPaginateSheet ? ` · 显示 ${sheetOffset + 1}-${sheetOffset + loadedRows}` : ""}
                 {sheetLoading ? " · 加载中…" : ""}
               </span>
-              {tabLabels.length > 1 ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {tabLabels.map((name, idx) => (
-                    <button
-                      key={`${name}-${idx}`}
-                      type="button"
-                      data-testid={`preview-sheet-tab-${idx}`}
-                      onClick={() => void handleSelectRemoteSheet(idx)}
-                      className={cn(
-                        "cursor-pointer rounded-full px-3 py-1 text-xs font-medium",
-                        idx === sheetIdx ? "bg-foreground text-background" : "bg-muted text-muted-foreground",
-                      )}
-                    >
-                      {name}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                {canPaginateSheet ? (
+                  <div className="flex items-center gap-1">
+                    <Pill
+                      label="上一页"
+                      disabled={sheetLoading || !hasPrevRows}
+                      onClick={() => void fetchSheetPage(sheetIdx, Math.max(0, sheetOffset - SHEET_PAGE_SIZE))}
+                    />
+                    <Pill
+                      label="下一页"
+                      disabled={sheetLoading || !hasNextRows}
+                      onClick={() => void fetchSheetPage(sheetIdx, sheetOffset + SHEET_PAGE_SIZE)}
+                    />
+                  </div>
+                ) : null}
+                {tabLabels.length > 1 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {tabLabels.map((name, idx) => (
+                      <button
+                        key={`${name}-${idx}`}
+                        type="button"
+                        data-testid={`preview-sheet-tab-${idx}`}
+                        onClick={() => void fetchSheetPage(idx, 0)}
+                        className={cn(
+                          "cursor-pointer rounded-full px-3 py-1 text-xs font-medium",
+                          idx === sheetIdx ? "bg-foreground text-background" : "bg-muted text-muted-foreground",
+                        )}
+                      >
+                        {name}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             </div>
             <div className="oka-thin-scroll overflow-x-auto rounded-xl border border-border">
               <table className="w-full border-collapse text-left text-xs">
                 <thead className="bg-muted">
                   <tr>
                     {(activeSheet.headers ?? []).map((h, i) => (
-                      <th key={i} className="border-b border-border px-3 py-2 font-semibold whitespace-nowrap">{h}</th>
+                      <th key={i} className="whitespace-nowrap border-b border-border px-3 py-2 font-semibold">{h}</th>
                     ))}
                   </tr>
                 </thead>
@@ -244,7 +329,7 @@ export function PreviewModal({
                   {(activeSheet.rows ?? []).map((r, ri) => (
                     <tr key={ri} className="border-b border-border/60 last:border-b-0">
                       {r.map((c, ci) => (
-                        <td key={ci} className="px-3 py-1.5 whitespace-nowrap">{c}</td>
+                        <td key={ci} className="whitespace-nowrap px-3 py-1.5">{c}</td>
                       ))}
                     </tr>
                   ))}
@@ -260,15 +345,26 @@ export function PreviewModal({
               <Pill label="下一页" disabled={pageIdx >= pages.length - 1} onClick={() => setPageIdx((p) => p + 1)} />
             </div>
             {activePage.imageUrl && isSafeResourceUrl(activePage.imageUrl, true) ? (
-              <img src={activePage.imageUrl} alt={`第 ${activePage.page} 页`} className="mx-auto max-h-[60dvh] rounded-xl border border-border" />
+              <img
+                src={activePage.imageUrl}
+                alt={`第 ${activePage.page} 页`}
+                style={zoomPct !== 100 ? { transform: `scale(${zoomPct / 100})`, transformOrigin: "top center" } : undefined}
+                className="mx-auto max-h-[60dvh] rounded-xl border border-border transition-transform duration-150"
+              />
             ) : (
-              <div className="whitespace-pre-wrap rounded-xl border border-border bg-muted/40 p-4 text-sm leading-relaxed">
+              <div
+                style={zoomPct !== 100 ? { fontSize: `${zoomPct}%` } : undefined}
+                className="whitespace-pre-wrap rounded-xl border border-border bg-muted/40 p-4 text-sm leading-relaxed"
+              >
                 {activePage.text || "（空白页）"}
               </div>
             )}
           </div>
         ) : preview.mode === "pdf_pages" && preview.text !== undefined ? (
-          <pre className="whitespace-pre-wrap break-words rounded-xl border border-border bg-muted/40 p-4 font-sans text-sm leading-relaxed text-foreground">
+          <pre
+            style={zoomPct !== 100 ? { fontSize: `${zoomPct}%` } : undefined}
+            className="whitespace-pre-wrap break-words rounded-xl border border-border bg-muted/40 p-4 font-sans text-sm leading-relaxed text-foreground"
+          >
             {preview.text}
           </pre>
         ) : (
@@ -278,6 +374,16 @@ export function PreviewModal({
           </div>
         )}
       </div>
+    </div>
+  );
+
+  if (inline) {
+    return <div data-testid="preview-inline-pane" className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">{content}</div>;
+  }
+
+  return (
+    <ModalShell testId="preview-modal" label={fileName} onClose={onClose} className="h-[86dvh] max-w-[920px]">
+      {content}
     </ModalShell>
   );
 }

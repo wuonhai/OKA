@@ -44,6 +44,22 @@ describe("Go backend <-> Web frontend contract parity", () => {
       }
     }
     expect(missing).toEqual([]);
+
+    // Confirm Kimi-style import contracts exist in both Go and TS
+    for (const key of [
+      "ParsedMCPServer",
+      "ParseMCPRequest",
+      "ParseMCPResponse",
+      "ImportMCPRequest",
+      "ImportMCPResponse",
+      "ImportSkillRequest",
+      "SkillFileContentResponse",
+      "ImportProvidersRequest",
+      "ImportProvidersResponse",
+    ]) {
+      expect(goTypesSrc, `Go missing ${key}`).toContain(key);
+      expect(typesSrc, `TS missing ${key}`).toContain(key);
+    }
   });
 
   test("core Go DTO JSON tags and enums exist in web/src/types/index.ts", () => {
@@ -64,11 +80,30 @@ describe("Go backend <-> Web frontend contract parity", () => {
       "tools_api",
       "native",
       "max",
+      "protectedPaths",
+      "methodPolicies",
+      "ConnectorToolMeta",
+      "readPolicy",
+      "writePolicy",
+      "discoveredTools",
+      "destructiveHint",
+      "requiresConfirmation",
+      "raw",
+      "selectedIds",
+      "overwrite",
+      "rawMarkdown",
+      "source",
+      "isMarkdown",
+      "maskedEnvKeys",
+      "hasSecret",
+      "summary",
     ];
     for (const key of requiredKeys) {
       expect(goTypesSrc, `Go missing ${key}`).toContain(key);
       expect(typesSrc, `TS missing ${key}`).toContain(key);
     }
+
+    expect(typesSrc, "TS missing toolMetas").toContain("toolMetas");
   });
 
   test("SSE event names handled in store/index.ts match ServerEvent union", () => {

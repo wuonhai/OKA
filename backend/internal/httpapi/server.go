@@ -62,8 +62,9 @@ type Server struct {
 	Limiter     *auth.LoginRateLimiter
 	LLM         *llm.Client
 	Agent       *agent.Engine
-	Channels    *channels.Gateway
-	Static      string
+	Channels                   *channels.Gateway
+	InboundWaitTimeout         time.Duration
+	Static                     string
 	Routes      []string
 	healthBytes                []byte
 	unauthBootstrapBytes       []byte
@@ -96,8 +97,16 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 	eng.ExtraTools = []llm.ToolSpec{
 		{
 			Name:        "call_connector",
-			Description: "Call or probe an installed workspace connector by ID",
-			Parameters:  map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}}, "required": []string{"id"}},
+			Description: "Call or probe an installed workspace connector by ID and optional MCP tool/method name",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":     map[string]any{"type": "string"},
+					"method": map[string]any{"type": "string"},
+					"params": map[string]any{"type": "object"},
+				},
+				"required": []string{"id"},
+			},
 		},
 		{
 			Name:        "manage_schedule",
@@ -253,7 +262,11 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 				return "", errors.New("unsupported manage_todo action")
 			}
 		case "call_connector":
-			res := extensions.ProbeConnector(ctx, tn, str("id"))
+			var params map[string]any
+			if p, ok := args["params"].(map[string]any); ok {
+				params = p
+			}
+			res := extensions.CallConnector(ctx, tn, str("id"), str("method"), params)
 			b, _ := json.Marshal(res)
 			return string(b), nil
 		default:
@@ -274,8 +287,70 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 		}
 		return res.MessageID, tid, nil
 	}
-	chGW.WaitInbound = func(ctx context.Context, tn *store.Tenant, accountID, provider, text string) (channels.InboundChatResult, error) {
-		res, err := eng.SendUserMessage(ctx, tn, accountID, protocol.SendMessageRequest{Text: text}, provider)
+	var srvRef *Server
+	formatTableMD := func(b protocol.MessageBlock) string {
+		if len(b.Headers) == 0 && len(b.Rows) == 0 {
+			return ""
+		}
+		esc := func(c string) string {
+			c = strings.ReplaceAll(c, "\r\n", " ")
+			c = strings.ReplaceAll(c, "\n", " ")
+			return strings.ReplaceAll(c, "|", `\|`)
+		}
+		var sb strings.Builder
+		if b.Title != nil && strings.TrimSpace(*b.Title) != "" {
+			sb.WriteString("### ")
+			sb.WriteString(strings.TrimSpace(*b.Title))
+			sb.WriteString("\n\n")
+		}
+		headers := b.Headers
+		if len(headers) == 0 && len(b.Rows) > 0 {
+			headers = make([]string, len(b.Rows[0]))
+		}
+		sep := make([]string, len(headers))
+		escH := make([]string, len(headers))
+		for i, h := range headers {
+			escH[i] = esc(h)
+			sep[i] = "---"
+		}
+		sb.WriteString("| " + strings.Join(escH, " | ") + " |\n")
+		sb.WriteString("| " + strings.Join(sep, " | ") + " |")
+		for _, row := range b.Rows {
+			cells := make([]string, len(headers))
+			for i := range headers {
+				if i < len(row) {
+					cells[i] = esc(row[i])
+				}
+			}
+			sb.WriteString("\n| " + strings.Join(cells, " | ") + " |")
+		}
+		return sb.String()
+	}
+	extractTaskReply := func(tn *store.Tenant, thr, tid string) string {
+		msgs, _ := agent.ListMessages(tn, thr, 100)
+		for i := len(msgs) - 1; i >= 0; i-- {
+			m := msgs[i]
+			if m.Role == protocol.RoleMsgAssistant && m.TaskID != nil && *m.TaskID == tid {
+				var parts []string
+				for _, b := range m.Blocks {
+					switch b.Type {
+					case "text":
+						if strings.TrimSpace(b.Markdown) != "" {
+							parts = append(parts, b.Markdown)
+						}
+					case "table":
+						if tbl := formatTableMD(b); tbl != "" {
+							parts = append(parts, tbl)
+						}
+					}
+				}
+				return strings.Join(parts, "\n\n")
+			}
+		}
+		return "（已完成）"
+	}
+	runInboundWait := func(ctx context.Context, tn *store.Tenant, accountID, provider, text string, attachments []protocol.ChatAttachmentRef) (channels.InboundChatResult, error) {
+		res, err := eng.SendUserMessage(ctx, tn, accountID, protocol.SendMessageRequest{Text: text, Attachments: attachments}, provider)
 		if err != nil {
 			return channels.InboundChatResult{}, err
 		}
@@ -287,25 +362,71 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 		if res.ThreadID != nil && *res.ThreadID != "" {
 			thr = *res.ThreadID
 		}
-		waitCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		waitTimeout := 10 * time.Minute
+		if srvRef != nil && srvRef.InboundWaitTimeout > 0 {
+			waitTimeout = srvRef.InboundWaitTimeout
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, waitTimeout)
 		defer cancel()
 		if !eng.WaitTask(waitCtx, tid) {
+			if provider == "wechat" {
+				wsID := tn.WorkspaceID
+				go func() {
+					lateCtx, lateCancel := context.WithTimeout(context.Background(), 10*time.Minute)
+					defer lateCancel()
+					if !eng.WaitTask(lateCtx, tid) {
+						return
+					}
+					lateTenant, rel, aerr := pool.Acquire(wsID)
+					if aerr != nil {
+						return
+					}
+					reply := extractTaskReply(lateTenant, thr, tid)
+					rel()
+					if strings.TrimSpace(reply) != "" {
+						chGW.PushWechatText(wsID, reply)
+					}
+				}()
+				return channels.InboundChatResult{
+					MessageID: res.MessageID,
+					TaskID:    tid,
+					ReplyText: "当前任务仍在后台深度思考处理中，完成后会自动把完整结果发送到微信（也可在 OKA 网页端实时查看）。",
+				}, nil
+			}
 			return channels.InboundChatResult{MessageID: res.MessageID, TaskID: tid, ReplyText: "（处理超时，请稍后在 OKA 聊天页查看完整结果）"}, nil
 		}
-		msgs, _ := agent.ListMessages(tn, thr, 100)
-		for i := len(msgs) - 1; i >= 0; i-- {
-			m := msgs[i]
-			if m.Role == protocol.RoleMsgAssistant && m.TaskID != nil && *m.TaskID == tid {
-				var parts []string
-				for _, b := range m.Blocks {
-					if b.Type == "text" && strings.TrimSpace(b.Markdown) != "" {
-						parts = append(parts, b.Markdown)
-					}
-				}
-				return channels.InboundChatResult{MessageID: res.MessageID, TaskID: tid, ReplyText: strings.Join(parts, "\n")}, nil
-			}
+		return channels.InboundChatResult{MessageID: res.MessageID, TaskID: tid, ReplyText: extractTaskReply(tn, thr, tid)}, nil
+	}
+	chGW.WaitInbound = func(ctx context.Context, tn *store.Tenant, accountID, provider, text string) (channels.InboundChatResult, error) {
+		return runInboundWait(ctx, tn, accountID, provider, text, nil)
+	}
+	chGW.WaitInboundWithAttachments = runInboundWait
+	chGW.BuildChannelAck = eng.GenerateChannelAck
+	eng.OnDecisionOpen = func(tn *store.Tenant, sourceChannel string, d protocol.DecisionCard) {
+		if sourceChannel == "wechat" {
+			go chGW.NotifyWechatDecision(tn.WorkspaceID, d)
 		}
-		return channels.InboundChatResult{MessageID: res.MessageID, TaskID: tid, ReplyText: "（已完成）"}, nil
+	}
+	chGW.ResolvePendingDecision = func(_ context.Context, tn *store.Tenant, replyText string) (string, bool, error) {
+		var decID, optsJSON string
+		if err := tn.DB.QueryRow(`SELECT decision_id, options_json FROM decisions WHERE status = 'pending' ORDER BY created_at DESC LIMIT 1`).Scan(&decID, &optsJSON); err != nil {
+			return "", false, nil
+		}
+		var opts []protocol.DecisionOption
+		_ = json.Unmarshal([]byte(optsJSON), &opts)
+		optID, matched := agent.ParseApprovalReply(replyText, opts)
+		if !matched {
+			return "", false, nil
+		}
+		d, _, code, msg := resolveDecisionWithAgent(eng, tn, decID, optID, "", false)
+		if code != http.StatusOK {
+			return "", false, errors.New(msg)
+		}
+		lbl := msg
+		if d.ResolutionLabel != nil && *d.ResolutionLabel != "" {
+			lbl = *d.ResolutionLabel
+		}
+		return lbl, true, nil
 	}
 	if accs != nil {
 		chGW.OnBindPersist = func(ctx context.Context, accountID, provider, extID, displayName string) {
@@ -330,12 +451,14 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 		LLM:                        llmClient,
 		Agent:                      eng,
 		Channels:                   chGW,
+		InboundWaitTimeout:         10 * time.Minute,
 		Static:                     staticDir,
 		healthBytes:                healthBytes,
 		unauthBootstrapBytes:       unauthBootstrapBytes,
 		defaultLocalBootstrapBytes: defaultLocalBootstrapBytes,
 		mux:                        http.NewServeMux(),
 	}
+	srvRef = s
 	s.registerRoutes()
 	return s
 }
@@ -429,6 +552,7 @@ func (s *Server) registerRoutes() {
 	// Models & Usage (ALL /v1/models/* locked to Owner/Admin in server mode)
 	s.handle("GET /v1/models/providers", s.handleListProviders)
 	s.handle("POST /v1/models/providers", s.handleUpsertProvider)
+	s.handle("POST /v1/models/providers/import", s.handleImportProviders)
 	s.handle("PUT /v1/models/providers", s.handleUpsertProvider)
 	s.handle("PUT /v1/models/providers/{id}", s.handleUpsertProviderByID)
 	s.handle("DELETE /v1/models/providers/{id}", s.handleDeleteProvider)
@@ -443,6 +567,8 @@ func (s *Server) registerRoutes() {
 	// Extensions & Market & Vault (NO /v1/mcp/servers* per v2 cleanup)
 	s.handle("GET /v1/connectors", s.handleListConnectors)
 	s.handle("POST /v1/connectors", s.handleUpsertConnector)
+	s.handle("POST /v1/connectors/parse-mcp", s.handleParseMCP)
+	s.handle("POST /v1/connectors/import-mcp", s.handleImportMCP)
 	s.handle("GET /v1/connectors/{id}", s.handleGetConnector)
 	s.handle("DELETE /v1/connectors/{id}", s.handleDeleteConnector)
 	s.handle("POST /v1/connectors/{id}/toggle", s.handleToggleConnector)
@@ -453,7 +579,9 @@ func (s *Server) registerRoutes() {
 	s.handle("DELETE /v1/market/connectors/{id}", s.handleUninstallMarket)
 	s.handle("GET /v1/skills", s.handleListSkills)
 	s.handle("POST /v1/skills", s.handleUpsertSkill)
+	s.handle("POST /v1/skills/import", s.handleImportSkill)
 	s.handle("GET /v1/skills/{id}", s.handleGetSkill)
+	s.handle("GET /v1/skills/{id}/files/{path...}", s.handleReadSkillFile)
 	s.handle("DELETE /v1/skills/{id}", s.handleDeleteSkill)
 	s.handle("POST /v1/skills/{id}/toggle", s.handleToggleSkill)
 	s.handle("GET /v1/vault/secrets", s.handleListVault)
@@ -572,11 +700,13 @@ func (s *Server) Handler() http.Handler {
 		defer scope.releaseAll()
 		r = r.WithContext(context.WithValue(r.Context(), tenantScopeKey{}, scope))
 
-		// Enforce JSON body limits upfront (64 KiB on /v1/auth/*, 4 MiB on other non-upload routes)
+		// Enforce JSON body limits upfront (64 KiB on /v1/auth/*, 12 MiB on /v1/skills/import, 4 MiB elsewhere)
 		if !strings.HasPrefix(r.URL.Path, "/v1/uploads") && r.Body != nil {
 			limit := int64(4 << 20)
 			if strings.HasPrefix(r.URL.Path, "/v1/auth/") {
 				limit = 64 << 10
+			} else if r.URL.Path == "/v1/skills/import" {
+				limit = 12 << 20
 			}
 			if r.ContentLength > limit {
 				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "request payload too large", "code": "PAYLOAD_TOO_LARGE"})
@@ -999,6 +1129,30 @@ func (s *Server) requireTenant(w http.ResponseWriter, r *http.Request) (*store.T
 	}
 	if ac.AccountID != "" {
 		tn.SetAccountID(ac.AccountID)
+	}
+	return tn, ac, true
+}
+
+func (s *Server) requireOwner(w http.ResponseWriter, r *http.Request) (*store.Tenant, AuthCtx, bool) {
+	tn, ac, ok := s.requireTenant(w, r)
+	if !ok {
+		return nil, ac, false
+	}
+	if s.Cfg.Mode == protocol.ServerModeServer && ac.Role != protocol.RoleOwner {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "owner role required", "code": "FORBIDDEN"})
+		return nil, ac, false
+	}
+	return tn, ac, true
+}
+
+func (s *Server) requireAdminOrOwnerTenant(w http.ResponseWriter, r *http.Request) (*store.Tenant, AuthCtx, bool) {
+	tn, ac, ok := s.requireTenant(w, r)
+	if !ok {
+		return nil, ac, false
+	}
+	if s.Cfg.Mode == protocol.ServerModeServer && ac.Role != protocol.RoleOwner && ac.Role != protocol.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "admin or owner role required", "code": "FORBIDDEN"})
+		return nil, ac, false
 	}
 	return tn, ac, true
 }

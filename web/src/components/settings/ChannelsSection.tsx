@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Pill, Switch } from "../../design/controls.tsx";
+import { GlassSelect } from "../../design/Select.tsx";
 import { Icon, QrMatrixGraphic } from "../../design/icons.tsx";
 import { cn } from "../../lib/utils.ts";
 import { authStore, getAccountRole } from "../../store/authStore.ts";
@@ -308,15 +309,17 @@ function ChannelCard({ provider }: { provider: ChannelProviderId }) {
             />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <select
-              data-testid="feishu-domain-select"
+            <GlassSelect
+              testId="feishu-domain-select"
+              aria-label="飞书服务区域"
               value={domain}
-              onChange={(e) => setDomain(e.target.value === "lark" ? "lark" : "feishu")}
-              className="h-8 rounded-lg bg-muted/70 px-2.5 text-xs text-foreground outline-none"
-            >
-              <option value="feishu">feishu（飞书中国）</option>
-              <option value="lark">lark（Lark 国际）</option>
-            </select>
+              onChange={(v) => setDomain(v === "lark" ? "lark" : "feishu")}
+              options={[
+                { value: "feishu", label: "feishu（飞书中国）" },
+                { value: "lark", label: "lark（Lark 国际）" },
+              ]}
+              className="w-[180px]"
+            />
             <Pill type="submit" primary disabled={savingConfig} label="保存配置" />
           </div>
         </form>

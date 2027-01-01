@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -215,6 +216,89 @@ func SaveDisabledSet(t *store.Tenant, key string, m map[string]bool) error {
 	return nil
 }
 
+func normalizeProtectedPaths(raw []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range raw {
+		np := strings.TrimSpace(p)
+		np = strings.Trim(np, `"'`)
+		np = strings.ReplaceAll(np, `\`, "/")
+		np = strings.TrimPrefix(np, "./")
+		np = strings.TrimPrefix(np, "/")
+		if np == "" || seen[np] {
+			continue
+		}
+		seen[np] = true
+		out = append(out, np)
+	}
+	return out
+}
+
+// MatchProtectedSkillPath checks whether targetPath matches any protectedPaths
+// rule declared by an enabled skill (supporting full relative path, basename,
+// path.Match globs, and directory prefix rules like "secrets/" or "secrets/*").
+func MatchProtectedSkillPath(t *store.Tenant, targetPath string) (skillTitle string, pattern string, matched bool) {
+	if t == nil {
+		return "", "", false
+	}
+	norm := strings.TrimSpace(targetPath)
+	norm = strings.Trim(norm, `"'`)
+	norm = strings.ReplaceAll(norm, `\`, "/")
+	norm = strings.TrimPrefix(norm, "./")
+	norm = strings.TrimPrefix(norm, "/")
+	if norm == "" {
+		return "", "", false
+	}
+	norm = path.Clean(norm)
+	if norm == "." || norm == "/" {
+		return "", "", false
+	}
+	normLC := strings.ToLower(norm)
+	baseLC := strings.ToLower(path.Base(norm))
+
+	disabled := LoadDisabledSet(t, store.MetaDisabledSkills)
+	for _, sk := range ListSkillDetails(t, disabled) {
+		if !sk.Enabled || len(sk.ProtectedPaths) == 0 {
+			continue
+		}
+		title := sk.Title
+		if title == "" {
+			title = sk.ID
+		}
+		for _, rawPat := range sk.ProtectedPaths {
+			pat := strings.ReplaceAll(strings.TrimSpace(rawPat), `\`, "/")
+			pat = strings.TrimPrefix(pat, "./")
+			pat = strings.TrimPrefix(pat, "/")
+			if pat == "" {
+				continue
+			}
+			patLC := strings.ToLower(pat)
+			if strings.HasSuffix(patLC, "/") {
+				dir := strings.TrimSuffix(patLC, "/")
+				if normLC == dir || strings.HasPrefix(normLC, patLC) {
+					return title, rawPat, true
+				}
+				continue
+			}
+			if ok, _ := path.Match(patLC, normLC); ok {
+				return title, rawPat, true
+			}
+			if !strings.Contains(patLC, "/") {
+				if ok, _ := path.Match(patLC, baseLC); ok {
+					return title, rawPat, true
+				}
+			}
+			if strings.HasSuffix(patLC, "/*") {
+				prefix := strings.TrimSuffix(patLC, "*")
+				if strings.HasPrefix(normLC, prefix) {
+					return title, rawPat, true
+				}
+			}
+		}
+	}
+	return "", "", false
+}
+
 func ListSkills(t *store.Tenant) []protocol.SkillView {
 	disabled := LoadDisabledSet(t, store.MetaDisabledSkills)
 	all := ListSkillDetails(t, disabled)
@@ -224,8 +308,28 @@ func ListSkills(t *store.Tenant) []protocol.SkillView {
 		out = append(out, protocol.SkillView{
 			ID: s.ID, Name: s.Title, Description: s.Description,
 			Enabled: s.Enabled, Source: s.Source, Category: &cat,
+			ProtectedPaths: slices.Clone(s.ProtectedPaths),
 		})
 	}
+	return out
+}
+
+func listSkillReferences(skillDir string) []string {
+	var out []string
+	if info, err := os.Stat(filepath.Join(skillDir, "SKILL.md")); err == nil && !info.IsDir() {
+		out = append(out, "SKILL.md")
+	}
+	refsDir := filepath.Join(skillDir, "references")
+	_ = filepath.WalkDir(refsDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if rel, rerr := filepath.Rel(skillDir, p); rerr == nil {
+			out = append(out, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	slices.Sort(out)
 	return out
 }
 
@@ -243,7 +347,8 @@ func ListSkillDetails(t *store.Tenant, disabled map[string]bool) []protocol.Skil
 		if !e.IsDir() || !IsValidSlug(e.Name()) {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(skillsDir, e.Name(), "skill.json"))
+		skillDir := filepath.Join(skillsDir, e.Name())
+		raw, err := os.ReadFile(filepath.Join(skillDir, "skill.json"))
 		if err != nil {
 			continue
 		}
@@ -252,6 +357,9 @@ func ListSkillDetails(t *store.Tenant, disabled map[string]bool) []protocol.Skil
 			continue
 		}
 		s.Enabled = !disabled[s.ID]
+		if refs := listSkillReferences(skillDir); len(refs) > 0 {
+			s.References = refs
+		}
 		if _, exists := byID[s.ID]; !exists {
 			order = append(order, s.ID)
 		}
@@ -285,11 +393,28 @@ func SaveSkill(t *store.Tenant, req protocol.UpsertSkillRequest) (protocol.Skill
 		cat = strings.TrimSpace(*req.Category)
 	}
 	body := req.ManualMarkdown
+	var fmProtected []string
 	// Simple YAML frontmatter parse for Claude Code SKILL.md compatibility
 	if strings.HasPrefix(body, "---\n") || strings.HasPrefix(body, "---\r\n") {
 		if end := strings.Index(body[4:], "\n---"); end >= 0 {
 			fm := body[4 : 4+end]
-			for _, ln := range strings.Split(fm, "\n") {
+			inProtectedList := false
+			for _, rawLn := range strings.Split(fm, "\n") {
+				ln := strings.TrimRight(rawLn, "\r")
+				tr := strings.TrimSpace(ln)
+				if inProtectedList {
+					if strings.HasPrefix(tr, "- ") {
+						item := strings.Trim(strings.TrimSpace(strings.TrimPrefix(tr, "- ")), `"'`)
+						if item != "" {
+							fmProtected = append(fmProtected, item)
+						}
+						continue
+					}
+					if tr == "" {
+						continue
+					}
+					inProtectedList = false
+				}
 				k, v, ok := strings.Cut(ln, ":")
 				if !ok {
 					continue
@@ -309,10 +434,25 @@ func SaveSkill(t *store.Tenant, req protocol.UpsertSkillRequest) (protocol.Skill
 					if req.Category == nil && v != "" {
 						cat = v
 					}
+				case "protected_paths":
+					if v == "" {
+						inProtectedList = true
+					} else {
+						inner := strings.TrimPrefix(strings.TrimSuffix(v, "]"), "[")
+						for _, part := range strings.Split(inner, ",") {
+							if item := strings.Trim(strings.TrimSpace(part), `"'`); item != "" {
+								fmProtected = append(fmProtected, item)
+							}
+						}
+					}
 				}
 			}
 			body = strings.TrimSpace(body[4+end+4:])
 		}
+	}
+	protectedPaths := normalizeProtectedPaths(req.ProtectedPaths)
+	if len(protectedPaths) == 0 && len(fmProtected) > 0 {
+		protectedPaths = normalizeProtectedPaths(fmProtected)
 	}
 	if desc == "" || strings.ContainsAny(desc, "\r\n") {
 		return protocol.SkillDetailView{}, fmt.Errorf("skill description must be a non-empty single line")
@@ -325,6 +465,7 @@ func SaveSkill(t *store.Tenant, req protocol.UpsertSkillRequest) (protocol.Skill
 		ID: name, Name: name, Title: title, Description: desc, Category: cat,
 		IncludeInPrompt: inPrompt, Enabled: true, Aliases: req.Aliases,
 		Source: "workspace", ManualMarkdown: body, References: []string{},
+		ProtectedPaths: protectedPaths,
 	}
 	dir := filepath.Join(t.Dir, ".oka", "skills", name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -383,6 +524,12 @@ func ListConnectors(t *store.Tenant) []protocol.ConnectorView {
 		var c protocol.ConnectorView
 		if json.Unmarshal(raw, &c) != nil || c.ID == "" {
 			continue
+		}
+		if c.ReadPolicy == "" && c.MethodPolicies["*"] == "" {
+			c.ReadPolicy = protocol.PermAllow
+		}
+		if c.WritePolicy == "" && c.MethodPolicies["*"] == "" {
+			c.WritePolicy = protocol.PermAsk
 		}
 		c.Enabled = !disabled[c.ID]
 		c.Connected = c.Enabled && (!c.RequireAuth || (c.AuthVaultKey != nil && vKeys[*c.AuthVaultKey]))
@@ -460,9 +607,38 @@ func SaveConnector(t *store.Tenant, req protocol.UpsertConnectorRequest) (protoc
 	if reqAuth || vKeys[vKey] {
 		vKeyPtr = &vKey
 	}
+	existing, hasExisting := readStoredConnector(t, id)
 	policies := req.MethodPolicies
 	if policies == nil {
-		policies = map[string]protocol.PermissionAction{}
+		if hasExisting && len(existing.MethodPolicies) > 0 {
+			policies = existing.MethodPolicies
+		} else {
+			policies = map[string]protocol.PermissionAction{}
+		}
+	}
+	readPol := protocol.PermissionAction("")
+	if hasExisting {
+		readPol = existing.ReadPolicy
+	}
+	if req.ReadPolicy != nil && *req.ReadPolicy != "" {
+		readPol = *req.ReadPolicy
+	}
+	if readPol == "" && policies["*"] == "" {
+		readPol = protocol.PermAllow
+	}
+	writePol := protocol.PermissionAction("")
+	if hasExisting {
+		writePol = existing.WritePolicy
+	}
+	if req.WritePolicy != nil && *req.WritePolicy != "" {
+		writePol = *req.WritePolicy
+	}
+	if writePol == "" && policies["*"] == "" {
+		writePol = protocol.PermAsk
+	}
+	var discovered []protocol.ConnectorToolMeta
+	if hasExisting && len(existing.DiscoveredTools) > 0 {
+		discovered = existing.DiscoveredTools
 	}
 	view := protocol.ConnectorView{
 		ID: id, Title: req.Title, Description: req.Description, Transport: req.Transport,
@@ -475,6 +651,9 @@ func SaveConnector(t *store.Tenant, req protocol.UpsertConnectorRequest) (protoc
 		OnlyReviewedTools: req.OnlyReviewedTools,
 		ReviewedTools:     req.ReviewedTools,
 		MethodPolicies:    policies,
+		ReadPolicy:        readPol,
+		WritePolicy:       writePol,
+		DiscoveredTools:   discovered,
 		Source:            "workspace",
 	}
 	rec := storedConnector{
@@ -510,8 +689,192 @@ func DeleteConnector(t *store.Tenant, id string) (bool, error) {
 	return true, os.RemoveAll(dir)
 }
 
-// ProbeConnector performs a real MCP JSON-RPC 2.0 initialize / tools/list probe for mcp_http.
+// InferConnectorToolAccess conservatively infers "read" vs "write" solely when
+// an MCP server did not provide annotations.readOnlyHint.
+func InferConnectorToolAccess(method string) string {
+	m := strings.ToLower(strings.TrimSpace(method))
+	if m == "" || m == "probe" {
+		return "read"
+	}
+	for _, pfx := range []string{"get_", "list_", "search_", "read_", "query_", "fetch_"} {
+		if strings.HasPrefix(m, pfx) {
+			return "read"
+		}
+	}
+	return "write"
+}
+
+// EvaluateConnectorMethodPolicy resolves the effective permission action and
+// read/write classification for (connector id, method) with precedence:
+//   1. Look up DiscoveredTools (or infer by name) for access/destructive/requiresConfirmation/source
+//   2. Exact c.MethodPolicies[method]
+//   3. MCP requiresConfirmation: true -> PermAsk
+//   4. Connector readPolicy (default PermAllow) or writePolicy (default PermAsk)
+//   5. Wildcard c.MethodPolicies["*"]
+//   6. c.OnlyReviewedTools && method not in c.ReviewedTools -> PermAsk
+func EvaluateConnectorMethodPolicy(t *store.Tenant, id, method string) (action protocol.PermissionAction, access string, destructive bool, connTitle string, source string) {
+	id = strings.TrimSpace(id)
+	method = strings.TrimSpace(method)
+	c, ok := GetConnector(t, id)
+	if !ok {
+		return protocol.PermAllow, InferConnectorToolAccess(method), false, id, "inferred"
+	}
+	title := strings.TrimSpace(c.Title)
+	if title == "" {
+		title = c.ID
+	}
+	access = InferConnectorToolAccess(method)
+	source = "inferred"
+	reqConf := false
+	if method != "" && len(c.DiscoveredTools) > 0 {
+		found := false
+		for _, meta := range c.DiscoveredTools {
+			if meta.Name == method {
+				if meta.Access == "read" || meta.Access == "write" {
+					access = meta.Access
+				}
+				destructive = meta.DestructiveHint
+				reqConf = meta.RequiresConfirmation
+				if meta.Source != "" {
+					source = meta.Source
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			for _, meta := range c.DiscoveredTools {
+				if strings.EqualFold(meta.Name, method) {
+					if meta.Access == "read" || meta.Access == "write" {
+						access = meta.Access
+					}
+					destructive = meta.DestructiveHint
+					reqConf = meta.RequiresConfirmation
+					if meta.Source != "" {
+						source = meta.Source
+					}
+					break
+				}
+			}
+		}
+	}
+	if method != "" && len(c.MethodPolicies) > 0 {
+		if act, exists := c.MethodPolicies[method]; exists && act != "" {
+			return act, access, destructive, title, source
+		}
+	}
+	if reqConf {
+		return protocol.PermAsk, access, destructive, title, source
+	}
+	var catPol protocol.PermissionAction
+	if access == "read" {
+		catPol = c.ReadPolicy
+	} else {
+		catPol = c.WritePolicy
+	}
+	if catPol == "" && len(c.MethodPolicies) > 0 {
+		catPol = c.MethodPolicies["*"]
+	}
+	if catPol == "" {
+		if access == "read" {
+			catPol = protocol.PermAllow
+		} else {
+			catPol = protocol.PermAsk
+		}
+	}
+	action = catPol
+	if action == protocol.PermAllow && c.OnlyReviewedTools && method != "" && !slices.Contains(c.ReviewedTools, method) {
+		action = protocol.PermAsk
+	}
+	return action, access, destructive, title, source
+}
+
+func resolveConnectorAuth(t *store.Tenant, c *protocol.ConnectorView) (authHeader, authPrefix, token string) {
+	authHeader = "Authorization"
+	authPrefix = "Bearer "
+	if sc, found := readStoredConnector(t, c.ID); found {
+		if strings.TrimSpace(sc.AuthHeader) != "" {
+			authHeader = strings.TrimSpace(sc.AuthHeader)
+		}
+		if sc.AuthPrefix != "" {
+			authPrefix = sc.AuthPrefix
+		}
+	}
+	if c.AuthVaultKey != nil {
+		var v vault.SQLiteVault
+		if pt, found, err := v.Get(t.DB, t.Cipher, *c.AuthVaultKey); err == nil && found {
+			token = string(pt)
+		}
+	}
+	return authHeader, authPrefix, token
+}
+
+func parseMCPToolsList(body []byte) ([]string, []protocol.ConnectorToolMeta) {
+	var parsed struct {
+		Result struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				Annotations *struct {
+					ReadOnlyHint         *bool `json:"readOnlyHint"`
+					DestructiveHint      *bool `json:"destructiveHint"`
+					RequiresConfirmation *bool `json:"requiresConfirmation"`
+					RequireApproval      *bool `json:"requireApproval"`
+				} `json:"annotations"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(body, &parsed) != nil {
+		return nil, nil
+	}
+	names := make([]string, 0, len(parsed.Result.Tools))
+	metas := make([]protocol.ConnectorToolMeta, 0, len(parsed.Result.Tools))
+	for _, tl := range parsed.Result.Tools {
+		n := strings.TrimSpace(tl.Name)
+		if n == "" {
+			continue
+		}
+		a := tl.Annotations
+		destructive := a != nil && a.DestructiveHint != nil && *a.DestructiveHint
+		reqConf := a != nil && ((a.RequiresConfirmation != nil && *a.RequiresConfirmation) || (a.RequireApproval != nil && *a.RequireApproval))
+		var access, source string
+		switch {
+		case destructive:
+			access = "write"
+			source = "mcp_annotation"
+		case a != nil && a.ReadOnlyHint != nil:
+			if *a.ReadOnlyHint {
+				access = "read"
+			} else {
+				access = "write"
+			}
+			source = "mcp_annotation"
+		default:
+			access = InferConnectorToolAccess(n)
+			source = "inferred"
+		}
+		names = append(names, n)
+		metas = append(metas, protocol.ConnectorToolMeta{
+			Name:                 n,
+			Description:          strings.TrimSpace(tl.Description),
+			Access:               access,
+			DestructiveHint:      destructive,
+			RequiresConfirmation: reqConf,
+			Source:               source,
+		})
+	}
+	return names, metas
+}
+
+// ProbeConnector performs a real MCP JSON-RPC 2.0 initialize + tools/list probe for mcp_http.
 func ProbeConnector(ctx context.Context, t *store.Tenant, id string) map[string]any {
+	return ProbeConnectorWithClient(ctx, t, id, nil)
+}
+
+// ProbeConnectorWithClient performs an MCP probe using customClient when provided (for
+// offline unit tests against httptest.Server). When customClient is nil, strict public-URL
+// validation and an SSRF-safe HTTP client are enforced.
+func ProbeConnectorWithClient(ctx context.Context, t *store.Tenant, id string, customClient *http.Client) map[string]any {
 	c, ok := GetConnector(t, id)
 	if !ok {
 		return map[string]any{"ok": false, "error": "connector not found"}
@@ -520,27 +883,14 @@ func ProbeConnector(ctx context.Context, t *store.Tenant, id string) map[string]
 		return map[string]any{"ok": c.Connected, "id": id, "message": "已配置（未设置远程 Endpoint）"}
 	}
 	ep := strings.TrimSpace(*c.Endpoint)
-	if err := tools.ValidatePublicURL(ep); err != nil {
-		return map[string]any{"ok": false, "id": id, "error": err.Error()}
-	}
-	authHeader := "Authorization"
-	authPrefix := "Bearer "
-	if sc, found := readStoredConnector(t, id); found {
-		if strings.TrimSpace(sc.AuthHeader) != "" {
-			authHeader = strings.TrimSpace(sc.AuthHeader)
+	client := customClient
+	if client == nil {
+		if err := tools.ValidatePublicURL(ep); err != nil {
+			return map[string]any{"ok": false, "id": id, "error": err.Error()}
 		}
-		if sc.AuthPrefix != "" {
-			authPrefix = sc.AuthPrefix
-		}
+		client = tools.NewSafeHTTPClient(8 * time.Second)
 	}
-	var token string
-	if c.AuthVaultKey != nil {
-		var v vault.SQLiteVault
-		if pt, found, err := v.Get(t.DB, t.Cipher, *c.AuthVaultKey); err == nil && found {
-			token = string(pt)
-		}
-	}
-	client := tools.NewSafeHTTPClient(8 * time.Second)
+	authHeader, authPrefix, token := resolveConnectorAuth(t, c)
 	if c.Transport == protocol.TransportMCPHTTP {
 		rpcBody, _ := json.Marshal(map[string]any{
 			"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -558,9 +908,41 @@ func ProbeConnector(ctx context.Context, t *store.Tenant, id string) map[string]
 		if err != nil {
 			return map[string]any{"ok": false, "id": id, "error": err.Error()}
 		}
-		defer resp.Body.Close()
+		sessionID := strings.TrimSpace(resp.Header.Get("Mcp-Session-Id"))
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return map[string]any{"ok": resp.StatusCode < 400, "id": id, "status": resp.StatusCode, "preview": string(body)}
+		_ = resp.Body.Close()
+		out := map[string]any{"ok": resp.StatusCode < 400, "id": id, "status": resp.StatusCode, "preview": string(body)}
+		if resp.StatusCode < 400 {
+			listBody, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": map[string]any{},
+			})
+			if lreq, lerr := http.NewRequestWithContext(ctx, http.MethodPost, ep, bytes.NewReader(listBody)); lerr == nil {
+				lreq.Header.Set("Content-Type", "application/json")
+				if sessionID != "" {
+					lreq.Header.Set("Mcp-Session-Id", sessionID)
+				}
+				if token != "" {
+					lreq.Header.Set(authHeader, authPrefix+token)
+				}
+				if lresp, ldoErr := client.Do(lreq); ldoErr == nil {
+					lraw, _ := io.ReadAll(io.LimitReader(lresp.Body, 64*1024))
+					_ = lresp.Body.Close()
+					if lresp.StatusCode < 400 {
+						if names, metas := parseMCPToolsList(lraw); len(metas) > 0 {
+							out["tools"] = names
+							out["toolMetas"] = metas
+							if sc, found := readStoredConnector(t, id); found {
+								sc.DiscoveredTools = metas
+								if raw, merr := json.MarshalIndent(sc, "", "  "); merr == nil {
+									_ = os.WriteFile(filepath.Join(t.Dir, ".oka", "connectors", id, "connector.json"), raw, 0o644)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		return out
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep, nil)
 	if err != nil {
@@ -575,4 +957,81 @@ func ProbeConnector(ctx context.Context, t *store.Tenant, id string) map[string]
 	}
 	defer resp.Body.Close()
 	return map[string]any{"ok": resp.StatusCode < 400, "id": id, "status": resp.StatusCode}
+}
+
+// CallConnector executes a connector probe (when method is empty or "probe"),
+// an MCP JSON-RPC 2.0 tools/call (for mcp_http), or a safe HTTP request.
+func CallConnector(ctx context.Context, t *store.Tenant, id, method string, params map[string]any) map[string]any {
+	method = strings.TrimSpace(method)
+	if method == "" || strings.EqualFold(method, "probe") {
+		return ProbeConnector(ctx, t, id)
+	}
+	c, ok := GetConnector(t, id)
+	if !ok {
+		return map[string]any{"ok": false, "id": id, "method": method, "error": "connector not found"}
+	}
+	if c.Endpoint == nil || strings.TrimSpace(*c.Endpoint) == "" {
+		return map[string]any{"ok": false, "id": id, "method": method, "error": "connector endpoint not configured"}
+	}
+	ep := strings.TrimSpace(*c.Endpoint)
+	if err := tools.ValidatePublicURL(ep); err != nil {
+		return map[string]any{"ok": false, "id": id, "method": method, "error": err.Error()}
+	}
+	authHeader, authPrefix, token := resolveConnectorAuth(t, c)
+	client := tools.NewSafeHTTPClient(15 * time.Second)
+	if params == nil {
+		params = map[string]any{}
+	}
+	if c.Transport == protocol.TransportMCPHTTP {
+		rpcBody, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      3,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": method, "arguments": params},
+		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep, bytes.NewReader(rpcBody))
+		if err != nil {
+			return map[string]any{"ok": false, "id": id, "method": method, "error": err.Error()}
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set(authHeader, authPrefix+token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return map[string]any{"ok": false, "id": id, "method": method, "error": err.Error()}
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		resMap := map[string]any{"ok": resp.StatusCode < 400, "id": id, "method": method, "status": resp.StatusCode, "preview": string(body)}
+		var parsed any
+		if json.Unmarshal(body, &parsed) == nil {
+			resMap["result"] = parsed
+		}
+		return resMap
+	}
+	var req *http.Request
+	var err error
+	if len(params) > 0 {
+		b, _ := json.Marshal(params)
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, ep, bytes.NewReader(b))
+		if err == nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+	} else {
+		req, err = http.NewRequestWithContext(ctx, http.MethodGet, ep, nil)
+	}
+	if err != nil {
+		return map[string]any{"ok": false, "id": id, "method": method, "error": err.Error()}
+	}
+	if token != "" {
+		req.Header.Set(authHeader, authPrefix+token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return map[string]any{"ok": false, "id": id, "method": method, "error": err.Error()}
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	return map[string]any{"ok": resp.StatusCode < 400, "id": id, "method": method, "status": resp.StatusCode, "preview": string(body)}
 }

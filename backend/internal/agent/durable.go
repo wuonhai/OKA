@@ -8,11 +8,13 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -50,31 +52,41 @@ type activeRun struct {
 }
 
 type DecisionResolution struct {
-	Approved bool
-	Skipped  bool
-	Label    string
+	Approved     bool
+	GrantSession bool
+	Skipped      bool
+	Label        string
+}
+
+type pendingDecision struct {
+	ch         chan DecisionResolution
+	wsID       string
+	threadID   string
+	grantScope string
 }
 
 type Engine struct {
-	LLM          *llm.Client
-	Accounts     auth.AccountStore
-	SystemPrompt string
-	ExtraTools   []llm.ToolSpec
-	RunExtraTool ToolHandler
+	LLM            *llm.Client
+	Accounts       auth.AccountStore
+	SystemPrompt   string
+	ExtraTools     []llm.ToolSpec
+	RunExtraTool   ToolHandler
+	OnDecisionOpen func(t *store.Tenant, sourceChannel string, d protocol.DecisionCard)
 
 	rootCtx     context.Context
 	rootCancel  context.CancelFunc
 	prefixCache *WirePrefixCache
 
-	runSeq atomic.Uint64
-	mu     sync.Mutex
-	runs   map[string]*activeRun // key: workspaceID:threadID
+	runSeq        atomic.Uint64
+	mu            sync.Mutex
+	runs          map[string]*activeRun // key: workspaceID:threadID
+	sessionGrants map[string]bool       // key: workspaceID:threadID:scope
 
 	taskWaitMu sync.Mutex
 	taskWait   map[string]chan struct{} // taskID -> closed on completion
 
 	decMu   sync.Mutex
-	decWait map[string]chan DecisionResolution // decisionID -> buffered(1)
+	decWait map[string]*pendingDecision // decisionID -> buffered(1) + scope
 
 	wg sync.WaitGroup
 }
@@ -82,15 +94,46 @@ type Engine struct {
 func NewEngine(llmClient *llm.Client, accs auth.AccountStore) *Engine {
 	rctx, rcancel := context.WithCancel(context.Background())
 	return &Engine{
-		LLM:         llmClient,
-		Accounts:    accs,
-		rootCtx:     rctx,
-		rootCancel:  rcancel,
-		prefixCache: NewWirePrefixCache(DefaultPrefixCacheCap),
-		runs:        make(map[string]*activeRun),
-		taskWait:    make(map[string]chan struct{}),
-		decWait:     make(map[string]chan DecisionResolution),
+		LLM:           llmClient,
+		Accounts:      accs,
+		rootCtx:       rctx,
+		rootCancel:    rcancel,
+		prefixCache:   NewWirePrefixCache(DefaultPrefixCacheCap),
+		runs:          make(map[string]*activeRun),
+		sessionGrants: make(map[string]bool),
+		taskWait:      make(map[string]chan struct{}),
+		decWait:       make(map[string]*pendingDecision),
 	}
+}
+
+func (e *Engine) hasSessionGrant(wsID, threadID, scope string) bool {
+	if scope == "" {
+		return false
+	}
+	e.mu.Lock()
+	ok := e.sessionGrants[wsID+":"+threadID+":"+scope]
+	e.mu.Unlock()
+	return ok
+}
+
+func (e *Engine) grantSessionScope(wsID, threadID, scope string) {
+	if scope == "" {
+		return
+	}
+	e.mu.Lock()
+	e.sessionGrants[wsID+":"+threadID+":"+scope] = true
+	e.mu.Unlock()
+}
+
+func (e *Engine) ClearSessionGrants(wsID, threadID string) {
+	prefix := wsID + ":" + threadID + ":"
+	e.mu.Lock()
+	for k := range e.sessionGrants {
+		if strings.HasPrefix(k, prefix) {
+			delete(e.sessionGrants, k)
+		}
+	}
+	e.mu.Unlock()
 }
 
 func (e *Engine) Shutdown(ctx context.Context) {
@@ -155,12 +198,28 @@ func (e *Engine) WaitTask(ctx context.Context, taskID string) bool {
 	}
 }
 
-func (e *Engine) registerDecisionWait(decID string) chan DecisionResolution {
+func (e *Engine) registerDecisionWait(decID, wsID, threadID, grantScope string) chan DecisionResolution {
 	ch := make(chan DecisionResolution, 1)
 	e.decMu.Lock()
-	e.decWait[decID] = ch
+	e.decWait[decID] = &pendingDecision{
+		ch:         ch,
+		wsID:       wsID,
+		threadID:   threadID,
+		grantScope: grantScope,
+	}
 	e.decMu.Unlock()
 	return ch
+}
+
+func (e *Engine) GetDecisionGrantScope(decID string) string {
+	e.decMu.Lock()
+	pd, ok := e.decWait[decID]
+	scope := ""
+	if ok && pd != nil {
+		scope = pd.grantScope
+	}
+	e.decMu.Unlock()
+	return scope
 }
 
 func (e *Engine) clearDecisionWait(decID string) {
@@ -172,14 +231,14 @@ func (e *Engine) clearDecisionWait(decID string) {
 // SignalDecision wakes a turn blocked on a pending Approval/NeedsReview DecisionCard.
 func (e *Engine) SignalDecision(decID string, res DecisionResolution) {
 	e.decMu.Lock()
-	ch, ok := e.decWait[decID]
+	pd, ok := e.decWait[decID]
 	if ok {
 		delete(e.decWait, decID)
 	}
 	e.decMu.Unlock()
-	if ok {
+	if ok && pd != nil {
 		select {
-		case ch <- res:
+		case pd.ch <- res:
 		default:
 		}
 	}
@@ -260,6 +319,51 @@ func (e *Engine) RecoverTenant(ctx context.Context, t *store.Tenant) (int, error
 		// Ensure no streaming message remains stuck
 		_, _ = t.DB.Exec(`UPDATE messages SET status='stopped' WHERE task_id=? AND status='streaming'`, rt.id)
 		recovered++
+	}
+	// Reconcile any historical messages with tool_capsule still stuck in state="running".
+	msgRows, merr := t.DB.Query(`SELECT id, status, blocks_json FROM messages WHERE status IN ('streaming', 'stopped', 'error') AND blocks_json LIKE '%"running"%'`)
+	if merr == nil {
+		type stuckMsg struct {
+			id, status, blocksJSON string
+		}
+		var stuckMsgs []stuckMsg
+		for msgRows.Next() {
+			var sm stuckMsg
+			if msgRows.Scan(&sm.id, &sm.status, &sm.blocksJSON) == nil {
+				stuckMsgs = append(stuckMsgs, sm)
+			}
+		}
+		_ = msgRows.Close()
+		for _, sm := range stuckMsgs {
+			var blocks []protocol.MessageBlock
+			if json.Unmarshal([]byte(sm.blocksJSON), &blocks) != nil {
+				continue
+			}
+			changed := false
+			for i := range blocks {
+				if blocks[i].Type == "tool_capsule" && blocks[i].State == protocol.CapsuleRunning {
+					blocks[i].State = protocol.CapsuleFailed
+					if blocks[i].Detail == nil || strings.TrimSpace(*blocks[i].Detail) == "" {
+						det := "任务已中断"
+						blocks[i].Detail = &det
+					}
+					changed = true
+				}
+			}
+			nextStatus := sm.status
+			if nextStatus == string(protocol.StatusStreaming) {
+				nextStatus = string(protocol.StatusStopped)
+				changed = true
+			}
+			if !changed {
+				continue
+			}
+			nb, merr := json.Marshal(blocks)
+			if merr != nil {
+				continue
+			}
+			_, _ = t.DB.Exec(`UPDATE messages SET status=?, blocks_json=? WHERE id=?`, nextStatus, string(nb), sm.id)
+		}
 	}
 	return recovered, nil
 }
@@ -456,7 +560,7 @@ func (e *Engine) SendUserMessage(
 			case <-runCtx.Done():
 			}
 		}
-		e.runTurn(runCtx, t, accountID, resID, threadID, task, text)
+		e.runTurn(runCtx, t, accountID, resID, threadID, task, text, sourceChannel)
 	}()
 
 	return resp, nil
@@ -487,7 +591,7 @@ type turnUsageTotals struct {
 	in, out, cr, cw, micros uint64
 }
 
-func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID, threadID string, task protocol.TaskSummary, prompt string) {
+func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID, threadID string, task protocol.TaskSummary, prompt, sourceChannel string) {
 	thrCopy := threadID
 	task.ThreadID = &thrCopy
 	asstMsgID := newID("msg")
@@ -561,9 +665,11 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 		taintUntrustedInput bool
 		taintSensitiveRead  bool
 		overflowRetried     bool
+		visionFallbackUsed  bool
 		useExec             bool
 		activeModelID       string
 	)
+	turnImages := loadLatestTurnImages(t, threadID)
 
 	syncStreamingBlocks := func() {
 		blocks := append([]protocol.MessageBlock{}, toolBlock...)
@@ -657,6 +763,11 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 				}
 			}
 		}
+		if len(turnImages) > 0 && !visionFallbackUsed {
+			attachImagesToLatestUser(history, turnImages)
+		} else if visionFallbackUsed {
+			appendVisionUnsupportedNote(history)
+		}
 
 		activeRef := planner
 		if useExec {
@@ -713,6 +824,12 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 				step--
 				continue
 			}
+			if !visionFallbackUsed && len(turnImages) > 0 && isVisionUnsupportedErr(err) {
+				visionFallbackUsed = true
+				turnImages = nil
+				step--
+				continue
+			}
 			if ctx.Err() != nil {
 				asstMsg.Status = protocol.StatusStopped
 				task.State = protocol.TaskCanceled
@@ -757,14 +874,18 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 			break
 		}
 
-		// Persist canonical assistant turn_entry
+		// Persist canonical assistant turn_entry (never persist orphan tool_calls when forceSynthesisOnly breaks early)
+		persistedToolCalls := resp.ToolCalls
+		if forceSynthesisOnly {
+			persistedToolCalls = nil
+		}
 		if _, err := AppendTurnEntry(t.DB, TurnEntry{
 			ThreadID:  threadID,
 			TaskID:    task.TaskID,
 			Role:      "assistant",
 			Content:   resp.Text,
 			Reasoning: resp.Thinking,
-			ToolCalls: resp.ToolCalls,
+			ToolCalls: persistedToolCalls,
 			Kind:      "assistant",
 		}); err == nil {
 			t.TurnEntryRev.Add(1)
@@ -776,6 +897,34 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 			task.StepLabel = "done"
 			completedCleanly = true
 			break
+		}
+
+		// Track tool calls in this batch so cancellation/early exit always writes matching tool_result entries.
+		resolvedCalls := make(map[string]bool, len(resp.ToolCalls))
+		flushInterruptedCalls := func() {
+			for _, rem := range resp.ToolCalls {
+				if strings.TrimSpace(rem.ID) == "" || resolvedCalls[rem.ID] {
+					continue
+				}
+				resolvedCalls[rem.ID] = true
+				if _, err := AppendTurnEntry(t.DB, TurnEntry{
+					ThreadID:   threadID,
+					TaskID:     task.TaskID,
+					Role:       "tool",
+					Content:    "interrupted: task stopped before completion",
+					ToolCallID: rem.ID,
+					Kind:       "tool_result",
+				}); err == nil {
+					t.TurnEntryRev.Add(1)
+				}
+			}
+			for i := range toolBlock {
+				if toolBlock[i].Type == "tool_capsule" && toolBlock[i].State == protocol.CapsuleRunning {
+					toolBlock[i].State = protocol.CapsuleFailed
+					det := "已停止"
+					toolBlock[i].Detail = &det
+				}
+			}
 		}
 
 		// Check 2-step oscillation across batches
@@ -796,6 +945,9 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 		allHealthy := true
 		anyBlocked := false
 		for _, tc := range resp.ToolCalls {
+			if ctx.Err() != nil {
+				break
+			}
 			label := tools.ShortToolLabel(tc.Name)
 			task.StepLabel = label
 			task.ToolCapsule = &label
@@ -841,8 +993,12 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 						anyBlocked = true
 						allHealthy = false
 					} else {
-						// Taint Barrier & Approval Gate
-						if blocked, gateErr := e.enforceTaintAndApproval(ctx, t, threadID, &task, tc, taintUntrustedInput, taintSensitiveRead); gateErr != nil {
+						// Taint Barrier & Approval Gate (appends visible decision_ref block before waiting!)
+						appendDecBlock := func(decID string) {
+							toolBlock = append(toolBlock, protocol.MessageBlock{Type: "decision_ref", DecisionID: decID})
+							syncStreamingBlocks()
+						}
+						if blocked, gateErr := e.enforceTaintAndApproval(ctx, t, threadID, sourceChannel, &task, tc, taintUntrustedInput, taintSensitiveRead, appendDecBlock); gateErr != nil {
 							resText = "approval denied: " + gateErr.Error()
 							tcErr = gateErr
 							allHealthy = false
@@ -909,7 +1065,17 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 				Kind:       "tool_result",
 			}); err == nil {
 				t.TurnEntryRev.Add(1)
+				resolvedCalls[tc.ID] = true
 			}
+		}
+		flushInterruptedCalls()
+
+		if ctx.Err() != nil {
+			asstMsg.Status = protocol.StatusStopped
+			task.State = protocol.TaskCanceled
+			task.StepLabel = "stopped"
+			completedCleanly = true
+			break
 		}
 
 		// Force one final Tools:nil synthesis step on runaway loops or 3 consecutive tool errors
@@ -932,6 +1098,13 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 		th := thinkBuf.String()
 		asstMsg.Thinking = &th
 	}
+	for i := range toolBlock {
+		if toolBlock[i].Type == "tool_capsule" && toolBlock[i].State == protocol.CapsuleRunning {
+			toolBlock[i].State = protocol.CapsuleFailed
+			det := "已停止"
+			toolBlock[i].Detail = &det
+		}
+	}
 	blocks := append([]protocol.MessageBlock{}, toolBlock...)
 	if textBuf.Len() > 0 {
 		blocks = append(blocks, protocol.MessageBlock{Type: "text", Markdown: textBuf.String()})
@@ -952,50 +1125,192 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 	settleOnce(activeModelID)
 }
 
+func firstTargetBasename(name, argsJSON string) string {
+	for _, raw := range ExtractModifiedFilePaths(name, argsJSON) {
+		norm := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+		if norm == "" {
+			continue
+		}
+		if name == "write" || name == "edit" || strings.ContainsAny(raw, `/\.`) {
+			base := path.Base(norm)
+			if base != "" && base != "." && base != "/" {
+				return base
+			}
+		}
+	}
+	return ""
+}
+
 func (e *Engine) enforceTaintAndApproval(
 	ctx context.Context,
 	t *store.Tenant,
 	threadID string,
+	sourceChannel string,
 	task *protocol.TaskSummary,
 	tc llm.ToolCall,
 	taintUntrusted, taintSensitive bool,
+	appendDecisionBlock func(decID string),
 ) (rejected bool, err error) {
 	pol := t.GetSandbox()
 	mode := strings.ToLower(strings.TrimSpace(pol.ApprovalMode))
-	if mode == "auto_allow" || mode == "allow" {
-		return false, nil
-	}
+	allowAll := mode == "auto_allow" || mode == "allow"
 	name := strings.ToLower(strings.TrimSpace(tc.Name))
+	modifiesFiles := DoesToolModifyFiles(name, tc.Arguments)
+	destructive := IsDestructiveCommand(name, tc.Arguments)
+
 	needsApproval := false
+	allowSessionOpt := true
+	grantScope := ""
+	sessionOptLabel := "本次对话允许（推荐）"
 	reason := ""
-	switch {
-	case mode == "strict" && IsSideEffectTool(name):
-		needsApproval = true
-		reason = fmt.Sprintf("strict 沙箱模式要求人工审批工具 `%s`", name)
-	case taintUntrusted && IsSideEffectTool(name):
-		needsApproval = true
-		reason = fmt.Sprintf("污点屏障：当前回合已接触外部不可信内容，执行副作用工具 `%s` 需人工审批", name)
-	case taintSensitive && name == "web_fetch":
-		needsApproval = true
-		reason = "污点屏障：当前回合已读取敏感文件，外发 `web_fetch` 需人工审批"
+	title := "请求修改文件"
+
+	// 1. Fine-grained MCP / Connector method policy (PermDeny ALWAYS blocks, even in auto_allow!)
+	if name == "call_connector" {
+		var connID, method string
+		if args, perr := parseToolArgs(tc.Arguments); perr == nil {
+			connID, _ = args["id"].(string)
+			method, _ = args["method"].(string)
+		}
+		connID = strings.TrimSpace(connID)
+		method = strings.TrimSpace(method)
+		act, access, mcpDestructive, connTitle, _ := extensions.EvaluateConnectorMethodPolicy(t, connID, method)
+		if act == protocol.PermDeny {
+			return true, fmt.Errorf("连接器「%s」的方法「%s」已被权限策略禁止调用", connTitle, method)
+		}
+		if act == protocol.PermAsk && !allowAll {
+			scope := "mcp:" + connID + ":" + access
+			if !mcpDestructive && e.hasSessionGrant(t.WorkspaceID, threadID, scope) {
+				return false, nil
+			}
+			needsApproval = true
+			allowSessionOpt = !mcpDestructive
+			if allowSessionOpt {
+				grantScope = scope
+			}
+			labelMethod := method
+			if labelMethod == "" {
+				labelMethod = "probe"
+			}
+			if access == "read" {
+				title = "请求使用外部工具（读取）"
+			} else {
+				title = "请求使用外部工具（写入）"
+			}
+			reason = fmt.Sprintf("调用「%s」执行「%s」", connTitle, labelMethod)
+			if mcpDestructive {
+				reason += "（高风险操作）"
+			}
+		}
+	}
+
+	// 2. Hard safety floor (NEVER skippable by approve_session!)
+	if !needsApproval && !allowAll {
+		switch {
+		case taintSensitive && name == "web_fetch":
+			needsApproval = true
+			allowSessionOpt = false
+			grantScope = ""
+			title = "请求向外发送数据"
+			reason = "本次对话已读取敏感信息，是否允许继续访问外部网络"
+		case destructive:
+			needsApproval = true
+			allowSessionOpt = false
+			grantScope = ""
+			title = "请求执行高风险操作"
+			reason = "执行可能删除或覆盖数据的系统操作"
+		}
+	}
+
+	// 3. Skill protected file paths (separate grant scope "protected_write")
+	if !needsApproval && modifiesFiles && !destructive && !allowAll {
+		for _, p := range ExtractModifiedFilePaths(name, tc.Arguments) {
+			if skillTitle, _, matched := extensions.MatchProtectedSkillPath(t, p); matched {
+				if e.hasSessionGrant(t.WorkspaceID, threadID, "protected_write") {
+					return false, nil
+				}
+				base := path.Base(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"))
+				needsApproval = true
+				allowSessionOpt = true
+				grantScope = "protected_write"
+				title = "请求修改受保护文件"
+				reason = fmt.Sprintf("修改受保护文件「%s」（由技能「%s」保护）", base, skillTitle)
+				break
+			}
+		}
+	}
+
+	// 4. Strict mode & default ask_unsafe first file write per thread (regardless of taint!)
+	if !needsApproval && !allowAll {
+		fileModifyBody := func() string {
+			base := firstTargetBasename(name, tc.Arguments)
+			if name == "write" || name == "edit" {
+				if base != "" {
+					return fmt.Sprintf("修改文件「%s」", base)
+				}
+				return "在工作区中写入文件"
+			}
+			if base != "" {
+				return fmt.Sprintf("修改文件「%s」", base)
+			}
+			return "修改或写入工作区文件"
+		}
+		switch {
+		case mode == "strict" && IsSideEffectTool(name):
+			scope := "strict_tool"
+			if modifiesFiles {
+				scope = "file_write"
+				title = "请求修改文件"
+				reason = fileModifyBody()
+			} else {
+				title = "请求执行操作"
+				reason = fmt.Sprintf("执行受控操作「%s」", tools.ShortToolLabel(tc.Name))
+			}
+			if e.hasSessionGrant(t.WorkspaceID, threadID, scope) {
+				return false, nil
+			}
+			needsApproval = true
+			allowSessionOpt = true
+			grantScope = scope
+		case modifiesFiles:
+			if e.hasSessionGrant(t.WorkspaceID, threadID, "file_write") {
+				return false, nil
+			}
+			needsApproval = true
+			allowSessionOpt = true
+			grantScope = "file_write"
+			title = "请求修改文件"
+			reason = fileModifyBody()
+		}
 	}
 	if !needsApproval {
 		return false, nil
 	}
 
 	decID := newID("dec")
+	waitCh := e.registerDecisionWait(decID, t.WorkspaceID, threadID, grantScope)
+	defer e.clearDecisionWait(decID)
 	now := store.NowMs()
 	thrCopy := threadID
-	opts := []protocol.DecisionOption{
-		{ID: "approve", Label: "允许执行", Tone: "primary"},
-		{ID: "reject", Label: "拒绝", Tone: "danger"},
+	var opts []protocol.DecisionOption
+	if !allowSessionOpt {
+		opts = []protocol.DecisionOption{
+			{ID: "approve", Label: "仅本次允许", Tone: "primary"},
+			{ID: "reject", Label: "拒绝", Tone: "danger"},
+		}
+	} else {
+		opts = []protocol.DecisionOption{
+			{ID: "approve_session", Label: sessionOptLabel, Tone: "primary"},
+			{ID: "approve", Label: "仅本次允许"},
+			{ID: "reject", Label: "拒绝", Tone: "danger"},
+		}
 	}
 	oj, _ := json.Marshal(opts)
-	body := fmt.Sprintf("%s\n\n参数摘要：%s", reason, truncateRunes(tc.Arguments, 200))
+	body := reason
 	_, _ = t.DB.Exec(
 		`INSERT INTO decisions (decision_id, task_id, thread_id, kind, status, title, body, risk, allow_custom_input, options_json, created_at)
-		 VALUES (?, ?, ?, 'approval', 'pending', '敏感操作审批', ?, 'high', 0, ?, ?)`,
-		decID, task.TaskID, threadID, body, string(oj), now,
+		 VALUES (?, ?, ?, 'approval', 'pending', ?, ?, 'high', 0, ?, ?)`,
+		decID, task.TaskID, threadID, title, body, string(oj), now,
 	)
 	task.State = protocol.TaskWaitingDecision
 	task.StepLabel = "waiting_approval"
@@ -1005,14 +1320,23 @@ func (e *Engine) enforceTaintAndApproval(
 	d := protocol.DecisionCard{
 		DecisionID: decID, TaskID: &task.TaskID, ThreadID: &thrCopy,
 		Kind: protocol.DecisionApproval, Status: protocol.DecisionPending,
-		Title: "敏感操作审批", Body: body, Options: opts, CreatedAt: now,
+		Title: title, Body: body, Options: opts, CreatedAt: now,
 	}
 	_, _ = t.Ring.PublishDurable(t.DB, "decision.open", map[string]any{"decision": d})
+	if appendDecisionBlock != nil {
+		appendDecisionBlock(decID)
+	}
+	if e.OnDecisionOpen != nil {
+		e.OnDecisionOpen(t, sourceChannel, d)
+	}
 
-	waitCh := e.registerDecisionWait(decID)
-	defer e.clearDecisionWait(decID)
+	timer := time.NewTimer(5 * time.Minute)
+	defer timer.Stop()
 	select {
 	case res := <-waitCh:
+		if res.GrantSession && allowSessionOpt && grantScope != "" {
+			e.grantSessionScope(t.WorkspaceID, threadID, grantScope)
+		}
 		task.State = protocol.TaskRunning
 		task.StepLabel = tools.ShortToolLabel(tc.Name)
 		task.UpdatedAt = store.NowMs()
@@ -1021,7 +1345,15 @@ func (e *Engine) enforceTaintAndApproval(
 			return true, nil
 		}
 		return false, nil
+	case <-timer.C:
+		_, _ = t.DB.Exec(`UPDATE decisions SET status='expired', resolution_label='已超时' WHERE decision_id=? AND status='pending'`, decID)
+		task.State = protocol.TaskRunning
+		task.StepLabel = "approval_expired"
+		task.UpdatedAt = store.NowMs()
+		_, _ = t.Ring.PublishDurable(t.DB, "task.progress", map[string]any{"task": *task})
+		return true, errors.New("approval timed out")
 	case <-ctx.Done():
+		_, _ = t.DB.Exec(`UPDATE decisions SET status='expired', resolution_label='已取消' WHERE decision_id=? AND status='pending'`, decID)
 		return true, ctx.Err()
 	}
 }
@@ -1033,7 +1365,7 @@ func (e *Engine) allTools(routing protocol.ModelRoutingConfig) []llm.ToolSpec {
 		{Name: "edit", Description: "Apply atomic edits to a file", Parameters: map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}, "edits": map[string]any{"type": "array"}}, "required": []string{"path", "edits"}}},
 		{Name: "find", Description: "Find files by substring or glob", Parameters: map[string]any{"type": "object", "properties": map[string]any{"pattern": map[string]any{"type": "string"}}, "required": []string{}}},
 		{Name: "grep", Description: "Search file contents", Parameters: map[string]any{"type": "object", "properties": map[string]any{"pattern": map[string]any{"type": "string"}}, "required": []string{"pattern"}}},
-		{Name: "inspect_document", Description: "Inspect an uploaded attachment (by upload_id) or workspace/artifact file. For large files (up to 64 MiB), pass query to stream-search or offset/limit to paginate lines/rows.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"upload_id_or_path": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"}, "sheet_index": map[string]any{"type": "integer"}, "offset": map[string]any{"type": "integer"}, "limit": map[string]any{"type": "integer"}}, "required": []string{"upload_id_or_path"}}},
+		{Name: "inspect_document", Description: "Inspect an uploaded attachment (by upload_id) or workspace/artifact file. PDF supports 0-based page pagination (default limit=5, max 15) and full-document [Page N] query search; PPTX supports natural-order slide pagination and [Slide N] search; DOCX parses tables/headings/headers/footnotes with line pagination; XLSX streams ALL sheets and ALL rows (up to 100k) on query search; CSV/MD/TXT support streaming query search and line/row pagination.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"upload_id_or_path": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"}, "sheet_index": map[string]any{"type": "integer"}, "offset": map[string]any{"type": "integer"}, "limit": map[string]any{"type": "integer"}}, "required": []string{"upload_id_or_path"}}},
 		{Name: "ls", Description: "List directory entries", Parameters: map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}, "required": []string{}}},
 		{Name: "publish_artifact", Description: "Publish an existing workspace file to the artifact library and attach an artifact card in chat", Parameters: map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}}, "required": []string{"path"}}},
 		{Name: "read", Description: "Read a workspace file", Parameters: map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}, "required": []string{"path"}}},
@@ -1139,7 +1471,11 @@ func (e *Engine) execToolWithContext(
 		txt, err := tools.WebSearch(ctx, str("query"), intArg("max_results", 6), t.GetSandbox())
 		return txt, nil, err
 	case "inspect_document":
-		txt, err := inspectDocument(t, str("upload_id_or_path"), str("query"), intArg("sheet_index", 0), intArg("offset", 0), intArg("limit", 50))
+		rawLimit := 0
+		if v, ok := args["limit"].(float64); ok {
+			rawLimit = int(v)
+		}
+		txt, err := inspectDocument(t, str("upload_id_or_path"), str("query"), intArg("sheet_index", 0), intArg("offset", 0), rawLimit)
 		return txt, nil, err
 	case "create_office_doc":
 		return createOfficeDocTool(t, threadID, task, asstMsgID, args)
@@ -1154,13 +1490,116 @@ func (e *Engine) execToolWithContext(
 	}
 }
 
+func loadLatestTurnImages(t *store.Tenant, threadID string) []llm.ImageAttachment {
+	if t == nil {
+		return nil
+	}
+	var attJSON string
+	if err := t.Reader().QueryRow(
+		`SELECT COALESCE(attachments_json, '[]') FROM messages WHERE thread_id = ? AND role = 'user' ORDER BY created_at DESC LIMIT 1`,
+		threadID,
+	).Scan(&attJSON); err != nil {
+		return nil
+	}
+	var atts []protocol.ChatAttachmentRef
+	if json.Unmarshal([]byte(attJSON), &atts) != nil || len(atts) == 0 {
+		return nil
+	}
+	const (
+		maxImgs    = 4
+		maxImgSize = 4 * 1024 * 1024
+	)
+	var out []llm.ImageAttachment
+	for _, att := range atts {
+		if len(out) >= maxImgs {
+			break
+		}
+		full := filepath.Join(t.UploadsDir, filepath.Base(att.ID))
+		mimeLC := strings.ToLower(strings.TrimSpace(att.Mime))
+		ext := strings.ToLower(filepath.Ext(att.Name))
+		switch {
+		case mimeLC == "image/jpeg" || mimeLC == "image/png" || mimeLC == "image/webp" || mimeLC == "image/gif" ||
+			ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp" || ext == ".gif":
+			st, err := os.Stat(full)
+			if err != nil || st.IsDir() || st.Size() <= 0 || st.Size() > maxImgSize {
+				continue
+			}
+			raw, err := os.ReadFile(full)
+			if err != nil {
+				continue
+			}
+			mt := mimeLC
+			if mt == "" || !strings.HasPrefix(mt, "image/") {
+				switch ext {
+				case ".png":
+					mt = "image/png"
+				case ".webp":
+					mt = "image/webp"
+				case ".gif":
+					mt = "image/gif"
+				default:
+					mt = "image/jpeg"
+				}
+			}
+			out = append(out, llm.ImageAttachment{MimeType: mt, DataBase64: base64.StdEncoding.EncodeToString(raw)})
+		case ext == ".pdf" || mimeLC == "application/pdf":
+			res, err := docs.ExtractPDFPages(full)
+			if err != nil || !res.IsScanned {
+				continue
+			}
+			imgs, err := docs.ExtractPDFImages(full, maxImgs-len(out))
+			if err != nil {
+				continue
+			}
+			for _, im := range imgs {
+				out = append(out, llm.ImageAttachment{MimeType: im.MimeType, DataBase64: base64.StdEncoding.EncodeToString(im.Data)})
+			}
+		}
+	}
+	return out
+}
+
+func attachImagesToLatestUser(history []llm.ChatTurnMessage, imgs []llm.ImageAttachment) {
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == "user" {
+			history[i].Images = imgs
+			return
+		}
+	}
+}
+
+func appendVisionUnsupportedNote(history []llm.ChatTurnMessage) {
+	const note = "\n\n（系统提示：当前所选模型不支持直接查看图片或扫描版 PDF 页面，已降级为纯文本请求。请诚实提醒用户切换支持视觉的多模态模型。）"
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == "user" {
+			if !strings.Contains(history[i].Content, "不支持直接查看图片") {
+				history[i].Content += note
+			}
+			return
+		}
+	}
+}
+
+func isVisionUnsupportedErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	if !strings.Contains(s, "400") && !strings.Contains(s, "422") && !strings.Contains(s, "unsupported") {
+		return false
+	}
+	for _, kw := range []string{"image_url", "input_image", "image", "vision", "multimodal", "content must be a string", "unsupported"} {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func inspectDocument(t *store.Tenant, ref, query string, sheetIdx, offset, limit int) (string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return "", errors.New("upload_id_or_path must not be empty")
-	}
-	if limit <= 0 || limit > 200 {
-		limit = 50
 	}
 	if offset < 0 {
 		offset = 0
@@ -1190,6 +1629,30 @@ func inspectDocument(t *store.Tenant, ref, query string, sheetIdx, offset, limit
 		return docs.SearchFileStream(fullPath, origName, mime, query, 8000)
 	}
 	ext := strings.ToLower(filepath.Ext(origName))
+	if ext == ".pdf" {
+		pdfLim := limit
+		if pdfLim <= 0 || pdfLim == 50 || pdfLim > 15 {
+			pdfLim = 5
+		}
+		return docs.ReadPDFPageRange(fullPath, offset, pdfLim)
+	}
+	if ext == ".pptx" {
+		pptxLim := limit
+		if pptxLim <= 0 || pptxLim == 50 || pptxLim > 15 {
+			pptxLim = 5
+		}
+		return docs.ReadPPTXSlideRange(fullPath, offset, pptxLim)
+	}
+	if ext == ".docx" {
+		docLim := limit
+		if docLim <= 0 || docLim > 400 {
+			docLim = 80
+		}
+		return docs.ReadDOCXLineRange(fullPath, offset, docLim)
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
 	if ext == ".xlsx" || ext == ".csv" || ext == ".tsv" {
 		pv := docs.PreviewFile(ref, fullPath, origName, protocol.PreviewSheetTable, sheetIdx, offset, limit)
 		if pv.Sheet == nil {

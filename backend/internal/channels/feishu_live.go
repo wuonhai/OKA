@@ -244,14 +244,23 @@ func (g *Gateway) handleFeishuInbound(ctx context.Context, client *lark.Client, 
 		return
 	}
 	defer rel()
-	res, err := g.WaitInbound(ctx, tn, rt.AccountID, "feishu", text)
-	reply := res.ReplyText
-	if err != nil {
-		reply = "处理失败：" + err.Error()
-	}
-	if strings.TrimSpace(reply) != "" {
-		g.sendFeishuText(ctx, client, openID, reply)
-	}
+	g.dispatchWithTwoStageAck(
+		ctx,
+		tn,
+		text,
+		nil,
+		func() string {
+			res, err := g.WaitInbound(ctx, tn, rt.AccountID, "feishu", text)
+			reply := res.ReplyText
+			if err != nil {
+				reply = "处理失败：" + err.Error()
+			}
+			return reply
+		},
+		func(msg string) {
+			g.sendFeishuText(ctx, client, openID, msg)
+		},
+	)
 }
 
 func (g *Gateway) sendFeishuText(ctx context.Context, client *lark.Client, openID, text string) {

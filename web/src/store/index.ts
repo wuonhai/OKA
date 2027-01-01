@@ -44,6 +44,7 @@ import {
   type UpdateAccountRequest,
   type UpsertConnectorRequest,
   type UpsertProviderRequest,
+  type UpsertSkillRequest,
   type UsageReport,
   type WatcherItem,
 } from "../types/index.ts";
@@ -1205,6 +1206,15 @@ export async function sendMessage(text?: string): Promise<boolean> {
       return false;
     }
     patchDraft(threadId, () => ({ text: "", files: [], replyTo: null, contextRefs: [] }));
+    if (res.data?.action === "resolved") {
+      setThreadAwaitingReply(threadId, false);
+      await syncChatSnapshot(threadId);
+      if (ver === connectionVersion) {
+        setThreadAwaitingReply(threadId, false);
+        showToast("已提交确认");
+      }
+      return true;
+    }
     if (!authStore.getState().sseConnected) {
       await syncChatSnapshot(threadId);
       if (ver === connectionVersion) setThreadAwaitingReply(threadId, false);
@@ -1440,6 +1450,22 @@ export async function deleteArtifact(id: string): Promise<void> {
   }));
 }
 
+export async function batchDeleteArtifacts(ids: string[]): Promise<boolean> {
+  if (!ids.length) return false;
+  const res = await api.batchDeleteArtifacts(ids);
+  if (!res.ok) {
+    showToast(res.error);
+    return false;
+  }
+  const drop = new Set(ids);
+  workspaceStore.setState((prev) => ({
+    artifacts: prev.artifacts.filter((a) => !drop.has(a.id)),
+    pinnedSpaces: prev.pinnedSpaces.filter((x) => !drop.has(x)),
+  }));
+  showToast(`已删除 ${ids.length} 个文件`);
+  return true;
+}
+
 export function toggleSpacePin(artifactId: string): void {
   const scope = getExplicitAccountScope();
   workspaceStore.setState((prev) => {
@@ -1636,7 +1662,7 @@ export async function refreshConnectors(): Promise<void> {
   if (res.ok) settingsStore.setState({ connectors: res.data ?? [] });
 }
 
-export async function loadMarketConnectors(params: { q?: string; category?: string; featured?: boolean; limit?: number } = {}): Promise<void> {
+export async function loadMarketConnectors(params: { q?: string; category?: string; featured?: boolean; installed?: boolean; limit?: number } = {}): Promise<void> {
   const reqId = ++marketSeq;
   const ver = connectionVersion;
   marketAbort?.abort();
@@ -1702,7 +1728,7 @@ export async function toggleSkill(id: string): Promise<void> {
   }));
 }
 
-export async function upsertSkill(req: Partial<SkillDetailView>): Promise<boolean> {
+export async function upsertSkill(req: Partial<UpsertSkillRequest & SkillDetailView>): Promise<boolean> {
   const res = await api.upsertSkill(req);
   if (!res.ok) { showToast(res.error); return false; }
   const list = await api.listSkills();

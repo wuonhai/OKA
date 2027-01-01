@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -26,8 +25,8 @@ const (
 	MaxUploadBytes        int64 = 64 * 1024 * 1024 // 64 MiB
 	maxZipEntryBytes      int64 = 16 * 1024 * 1024 // 16 MiB decompressed cap per ZIP member
 	maxDocOutputBytes           = 2 * 1024 * 1024  // 2 MiB extracted text cap
-	maxPDFReadBytes             = 16 * 1024 * 1024 // 16 MiB PDF read cap
-	maxPDFOutputBytes           = 512 * 1024       // 512 KiB extracted PDF text cap
+	maxPDFReadBytes             = 64 * 1024 * 1024 // 64 MiB PDF read cap
+	maxPDFOutputBytes           = 4 * 1024 * 1024  // 4 MiB extracted PDF text cap
 	maxXLSXSharedStrings        = 200_000
 	maxXLSXRows                 = 100_000
 )
@@ -44,7 +43,7 @@ func ClassifyPreviewMode(name, mime string) (protocol.ArtifactKind, protocol.Art
 		return protocol.ArtifactFile, protocol.PreviewMarkdown
 	case ".html", ".htm":
 		return protocol.ArtifactFile, protocol.PreviewHtml
-	case ".txt", ".json", ".yaml", ".yml", ".log", ".docx", ".xml":
+	case ".txt", ".json", ".yaml", ".yml", ".log", ".docx", ".pptx", ".xml":
 		return protocol.ArtifactFile, protocol.PreviewText
 	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
 		return protocol.ArtifactImage, protocol.PreviewImage
@@ -148,6 +147,14 @@ func PreviewFile(artifactID, path, origFilename string, mode protocol.ArtifactPr
 			}
 			return protocol.DocumentPreviewPayload{ArtifactID: artifactID, Title: title, Mode: protocol.PreviewText, Text: &txt}
 		}
+		if ext == ".pptx" {
+			txt, err := ExtractPPTXText(path)
+			if err != nil {
+				msg := err.Error()
+				return protocol.DocumentPreviewPayload{ArtifactID: artifactID, Title: title, Mode: protocol.PreviewDownloadOnly, Reason: &msg}
+			}
+			return protocol.DocumentPreviewPayload{ArtifactID: artifactID, Title: title, Mode: protocol.PreviewText, Text: &txt}
+		}
 		b, err := readPrefixBytes(path, 512*1024)
 		if err != nil {
 			msg := err.Error()
@@ -226,6 +233,12 @@ func ExtractFileForLLM(fullPath, origFilename, mime string, maxChars int) (strin
 	case ".docx":
 		var err error
 		text, err = ExtractDOCXText(fullPath)
+		if err != nil {
+			return "", err
+		}
+	case ".pptx":
+		var err error
+		text, err = ExtractPPTXText(fullPath)
 		if err != nil {
 			return "", err
 		}
@@ -569,23 +582,42 @@ func InspectUploadSummary(fullPath, origFilename, mime string) string {
 		}
 		return fmt.Sprintf("约 %d 行; 头部摘录: %s", estLines, clipRunes(head, 260))
 	case ".xlsx":
-		pg, err := ReadXLSXPage("", fullPath, 0, 0, 3)
-		if err != nil {
-			return fmt.Sprintf("Excel 文件 (%d bytes)", size)
+		if sum, err := InspectXLSXSummary(fullPath); err == nil {
+			return sum
 		}
-		return fmt.Sprintf("sheets=%v, 首表表头=%v, 数据行数=%d", pg.SheetNames, pg.Headers, pg.TotalRows)
+		return fmt.Sprintf("Excel 文件 (%d bytes)", size)
 	case ".docx":
 		txt, err := ExtractDOCXText(fullPath)
 		if err != nil {
 			return fmt.Sprintf("Word 文档 (%d bytes)", size)
 		}
 		return fmt.Sprintf("Word 摘录: %s", clipRunes(txt, 260))
+	case ".pptx":
+		slides, err := ExtractPPTXSlides(fullPath)
+		if err != nil {
+			return fmt.Sprintf("PPTX 演示文稿 (%d bytes)", size)
+		}
+		head := ""
+		if len(slides) > 0 {
+			head = clipRunes(slides[0].Text, 220)
+		}
+		return fmt.Sprintf("共 %d 页幻灯片; 第 1 页摘录: %s", len(slides), head)
 	case ".pdf":
-		txt, pages, err := ExtractPDFText(fullPath)
+		res, err := extractPDFPagesSafe(fullPath, 2)
 		if err != nil {
 			return fmt.Sprintf("PDF 文档 (%d bytes)", size)
 		}
-		return fmt.Sprintf("约 %d 页; 摘录: %s", pages, clipRunes(txt, 260))
+		if res.IsScanned {
+			return fmt.Sprintf("共 %d 页; 扫描/图片型 PDF，含 %d 张图片", res.PageCount, res.EmbeddedImages)
+		}
+		head := ""
+		for _, pg := range res.Pages {
+			if strings.TrimSpace(pg.Text) != "" {
+				head = clipRunes(pg.Text, 260)
+				break
+			}
+		}
+		return fmt.Sprintf("共 %d 页; 可提取正文; 第 1 页摘录: %s", res.PageCount, head)
 	default:
 		if strings.HasPrefix(strings.ToLower(mime), "text/") {
 			b, err := readPrefixBytes(fullPath, 64*1024)
@@ -621,8 +653,15 @@ func SearchFileStream(fullPath, origFilename, mime, query string, maxOutRunes in
 	if ext == "" {
 		ext = strings.ToLower(filepath.Ext(fullPath))
 	}
-	if ext == ".docx" || ext == ".xlsx" || ext == ".pdf" {
-		content, err := ExtractFileForLLM(fullPath, origFilename, mime, 200_000)
+	switch ext {
+	case ".pdf":
+		return SearchPDF(fullPath, query, maxOutRunes)
+	case ".xlsx":
+		return SearchXLSX(fullPath, query, maxOutRunes)
+	case ".pptx":
+		return SearchPPTX(fullPath, query, maxOutRunes)
+	case ".docx":
+		content, err := ExtractDOCXText(fullPath)
 		if err != nil {
 			return "", err
 		}
@@ -749,56 +788,6 @@ func (l *limitedReadDetector) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func ExtractDOCXText(path string) (string, error) {
-	zr, err := zip.OpenReader(path)
-	if err != nil {
-		return "", err
-	}
-	defer zr.Close()
-	for _, f := range zr.File {
-		if f.Name == "word/document.xml" {
-			rc, lr, err := openLimitedZipReader(f)
-			if err != nil {
-				return "", err
-			}
-			defer rc.Close()
-			dec := xml.NewDecoder(lr)
-			var out strings.Builder
-			inT := false
-			for {
-				tok, err := dec.Token()
-				if err == io.EOF {
-					break
-				}
-				if err != nil {
-					return "", err
-				}
-				switch t := tok.(type) {
-				case xml.StartElement:
-					if t.Name.Local == "t" {
-						inT = true
-					}
-				case xml.EndElement:
-					if t.Name.Local == "t" {
-						inT = false
-					} else if t.Name.Local == "p" {
-						out.WriteByte('\n')
-					}
-				case xml.CharData:
-					if inT {
-						if out.Len()+len(t) > maxDocOutputBytes {
-							return "", fmt.Errorf("DOCX extracted text exceeds %d MiB limit", maxDocOutputBytes>>20)
-						}
-						out.Write(t)
-					}
-				}
-			}
-			return strings.TrimSpace(out.String()), nil
-		}
-	}
-	return "", fmt.Errorf("word/document.xml not found")
-}
-
 // WriteSimplePDF writes a valid minimal PDF containing ASCII/latin lines using Helvetica.
 func WriteSimplePDF(path, title string, lines []string) error {
 	all := make([]string, 0, len(lines)+1)
@@ -837,37 +826,6 @@ func WriteSimplePDF(path, title string, lines []string) error {
 	}
 	fmt.Fprintf(&out, "trailer << /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objs)+1, xref)
 	return os.WriteFile(path, out.Bytes(), 0o644)
-}
-
-var pdfPageRe = regexp.MustCompile(`/Type\s*/Page\b`)
-var pdfParenRe = regexp.MustCompile(`\(([^()\\]*(?:\\.[^()\\]*)*)\)`)
-
-func ExtractPDFText(path string) (string, uint32, error) {
-	b, err := readPrefixBytes(path, maxPDFReadBytes)
-	if err != nil {
-		return "", 0, err
-	}
-	if !bytes.HasPrefix(b, []byte("%PDF-")) {
-		return "", 0, fmt.Errorf("invalid PDF header")
-	}
-	pages := uint32(len(pdfPageRe.FindAll(b, -1)))
-	if pages == 0 {
-		pages = 1
-	}
-	matches := pdfParenRe.FindAllSubmatch(b, -1)
-	var sb strings.Builder
-	for _, m := range matches {
-		s := string(m[1])
-		s = strings.ReplaceAll(strings.ReplaceAll(s, `\(`, `(`), `\)`, `)`)
-		if strings.TrimSpace(s) != "" {
-			if sb.Len()+len(s)+1 > maxPDFOutputBytes {
-				break
-			}
-			sb.WriteString(s)
-			sb.WriteByte('\n')
-		}
-	}
-	return strings.TrimSpace(sb.String()), pages, nil
 }
 
 type workbookSheetRef struct {

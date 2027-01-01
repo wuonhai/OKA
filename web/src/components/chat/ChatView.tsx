@@ -14,9 +14,16 @@ import { uiStore } from "../../store/uiStore.ts";
 import { workspaceStore } from "../../store/workspaceStore.ts";
 import type { ChatMessage } from "../../types/index.ts";
 import { ChatComposer } from "./ChatComposer.tsx";
+import { DecisionCardView } from "./DecisionCardView.tsx";
 import { MessageItem } from "./MessageItem.tsx";
 
-export function ChatView({ compact }: { compact: boolean }) {
+export function ChatView({
+  compact,
+  hasFloatingMenu = compact,
+}: {
+  compact: boolean;
+  hasFloatingMenu?: boolean;
+}) {
   const activeThreadId = useStore(chatStore, (s) => s.activeThreadId);
   const data = useStore(chatStore, (s) => getActiveThreadData(s));
   const awaitingReply = useStore(chatStore, (s) => isThreadAwaitingReply(s));
@@ -29,16 +36,52 @@ export function ChatView({ compact }: { compact: boolean }) {
     [activeThreadId, data.messages],
   );
 
+  // Fast O(1) lookup for quote previews while preserving React.memo on completed MessageItem rows
+  const msgById = useMemo(() => {
+    const map = new Map<string, ChatMessage>();
+    for (const m of messages) map.set(m.id, m);
+    return map;
+  }, [messages]);
+
+  const unrenderedPendingDecisions = useMemo(() => {
+    const referenced = new Set<string>();
+    for (const m of messages) {
+      for (const b of m.blocks) {
+        if (b.type === "decision_ref") {
+          const id = b.decision_id ?? b.decisionId;
+          if (id) referenced.add(id);
+        }
+      }
+    }
+    return data.decisions.filter((d) => d.status === "pending" && !referenced.has(d.decisionId));
+  }, [messages, data.decisions]);
+
+  // 370ms debounced typing indicator to avoid brief flicker on fast replies
+  const [showTypingDots, setShowTypingDots] = useState(false);
+  useEffect(() => {
+    if (!awaitingReply) {
+      setShowTypingDots(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowTypingDots(true), 370);
+    return () => clearTimeout(timer);
+  }, [awaitingReply]);
+
   const listRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
+  const prevPendingCountRef = useRef(0);
   const [dockHeight, setDockHeight] = useState(compact ? 72 : 88);
   const [scrolledUp, setScrolledUp] = useState(false);
   const [dropping, setDropping] = useState(false);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
 
-  // Stable callback so completed MessageItem rows never re-render during streaming
+  // Stable callbacks so completed MessageItem rows never re-render during streaming
   const handleQuote = useCallback((target: ChatMessage) => {
     patchDraft(chatStore.getState().activeThreadId, (p) => ({ ...p, replyTo: target }));
+  }, []);
+
+  const handleJumpToMessage = useCallback((messageId: string) => {
+    chatStore.setState({ jumpMessageId: messageId });
   }, []);
 
   // Dynamic clearance for the floating glass composer dock
@@ -74,10 +117,18 @@ export function ChatView({ compact }: { compact: boolean }) {
   // Auto-follow bottom on new messages and live streaming growth
   useEffect(() => {
     if (!scrolledUp) scrollToBottom(false);
-  }, [messages.length, lastStreamSig, awaitingReply, activeThreadId, scrolledUp, scrollToBottom]);
+  }, [messages.length, lastStreamSig, showTypingDots, activeThreadId, scrolledUp, scrollToBottom]);
 
-  // Jump to highlighted search hit — wait until the target message actually renders
-  // (e.g. after a delayed cross-thread snapshot loads) before clearing jumpMessageId.
+  // Always reveal newly arrived pending approval cards so they are immediately clickable
+  useEffect(() => {
+    const count = unrenderedPendingDecisions.length;
+    if (count > prevPendingCountRef.current) {
+      scrollToBottom(true);
+    }
+    prevPendingCountRef.current = count;
+  }, [unrenderedPendingDecisions.length, scrollToBottom]);
+
+  // Jump to highlighted search hit or quoted message
   useEffect(() => {
     if (!jumpMessageId) return;
     const escaped =
@@ -114,7 +165,6 @@ export function ChatView({ compact }: { compact: boolean }) {
         }
       }}
     >
-      {/* Scrollable chat stream passing directly UNDER the floating glass composer */}
       <div
         ref={listRef}
         data-testid="chat-messages"
@@ -125,27 +175,41 @@ export function ChatView({ compact }: { compact: boolean }) {
         style={{ paddingBottom: dockHeight + 16 }}
         className={cn(
           "oka-thin-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto",
-          compact ? "pt-[72px]" : "pt-[82px]",
+          compact || hasFloatingMenu ? "pt-14" : "pt-5",
         )}
       >
         {messages.map((m, idx) => {
           const prev = messages[idx - 1];
           const showTime = !prev || m.createdAt - prev.createdAt >= 300_000;
+          const replyToMsg = m.replyToId ? msgById.get(m.replyToId) ?? null : null;
           return (
             <MessageItem
               key={m.id}
               msg={m}
+              replyToMsg={replyToMsg}
               decisions={data.decisions}
               artifacts={artifacts}
               showTime={showTime}
               highlighted={highlightedId === m.id}
               onQuote={handleQuote}
+              onJumpToMessage={handleJumpToMessage}
             />
           );
         })}
 
-        {awaitingReply ? (
-          <div className="mx-auto flex w-full max-w-[768px] px-4">
+        {unrenderedPendingDecisions.length ? (
+          <div
+            data-testid="pending-decisions-tray"
+            className="mx-auto flex w-full max-w-[768px] flex-col gap-2 px-4"
+          >
+            {unrenderedPendingDecisions.map((dec) => (
+              <DecisionCardView key={dec.decisionId} card={dec} />
+            ))}
+          </div>
+        ) : null}
+
+        {showTypingDots ? (
+          <div data-testid="typing-indicator" className="mx-auto flex w-full max-w-[768px] px-4">
             <div className="inline-flex h-10 items-center gap-1.5 rounded-[20px] bg-[#e9eaeb] px-4 dark:bg-[#252628]">
               <span className="animate-typing-dot size-1.5 rounded-full bg-muted-foreground" />
               <span className="animate-typing-dot size-1.5 rounded-full bg-muted-foreground [animation-delay:160ms]" />
@@ -155,16 +219,15 @@ export function ChatView({ compact }: { compact: boolean }) {
         ) : null}
       </div>
 
-      {!messages.length && !awaitingReply ? (
+      {!messages.length && !awaitingReply && !unrenderedPendingDecisions.length ? (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-8">
           <p className="text-[15px] text-muted-foreground">发送消息，开始新聊天</p>
         </div>
       ) : null}
 
-      {/* Floating bottom dock: inbox queue + scroll-to-bottom pill + glass composer */}
       <div
         ref={dockRef}
-        className="pointer-events-none absolute bottom-0 left-0 right-0 z-20 flex flex-col items-center gap-2 px-4 pb-4 pt-2"
+        className="safe-bottom pointer-events-none absolute bottom-0 left-0 right-0 z-20 flex flex-col items-center gap-2 px-4 pb-4 pt-2"
       >
         {scrolledUp ? (
           <button

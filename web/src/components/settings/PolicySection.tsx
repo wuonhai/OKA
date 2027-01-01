@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Pill, SectionGroup, Switch } from "../../design/controls.tsx";
+import { GlassSelect } from "../../design/Select.tsx";
 import { cn } from "../../lib/utils.ts";
 import { authStore } from "../../store/authStore.ts";
 import { useStore } from "../../store/createStore.ts";
@@ -205,40 +206,43 @@ export function SandboxSection() {
       </div>
 
       <SectionGroup>
-        <div className="flex items-center justify-between py-3">
-          <div>
+        <div className="flex items-center justify-between gap-3 py-3">
+          <div className="min-w-0 flex-1">
             <div className="text-sm text-foreground">沙箱隔离引擎</div>
             <div className="text-xs text-muted-foreground">切换后自动同步最新运行状态</div>
           </div>
-          <select
-            data-testid="sandbox-backend-select"
+          <GlassSelect
+            testId="sandbox-backend-select"
+            aria-label="沙箱隔离引擎"
             value={sandbox.backend || "auto"}
-            onChange={async (e) => {
-              await updateSandbox({ ...sandbox, backend: e.target.value });
-              await loadStatus();
+            onChange={(backend) => {
+              void updateSandbox({ ...sandbox, backend }).then(() => loadStatus());
             }}
-            className="h-8 rounded-lg bg-background px-2 text-xs text-foreground outline-none"
-          >
-            <option value="auto">auto（自动推荐）</option>
-            <option value="bwrap">bwrap（Linux Bubblewrap）</option>
-            <option value="restricted">restricted（受限沙箱）</option>
-            <option value="local">local（本地工作区）</option>
-          </select>
+            options={[
+              { value: "auto", label: "auto（自动推荐）" },
+              { value: "bwrap", label: "bwrap（Linux Bubblewrap）" },
+              { value: "restricted", label: "restricted（受限沙箱）" },
+              { value: "local", label: "local（本地工作区）" },
+            ]}
+            className="w-[210px]"
+          />
         </div>
-        <div className="flex items-center justify-between py-3">
-          <div>
+        <div className="flex items-center justify-between gap-3 py-3">
+          <div className="min-w-0 flex-1">
             <div className="text-sm text-foreground">审批模式</div>
             <div className="text-xs text-muted-foreground">默认 ask_unsafe，拦截高危写入与命令</div>
           </div>
-          <select
+          <GlassSelect
+            aria-label="审批模式"
             value={sandbox.approvalMode}
-            onChange={(e) => void updateSandbox({ ...sandbox, approvalMode: e.target.value })}
-            className="h-8 rounded-lg bg-background px-2 text-xs text-foreground outline-none"
-          >
-            <option value="strict">strict（严格全确认）</option>
-            <option value="ask_unsafe">ask_unsafe（默认）</option>
-            <option value="auto_allow">auto_allow（自动放行）</option>
-          </select>
+            onChange={(approvalMode) => void updateSandbox({ ...sandbox, approvalMode })}
+            options={[
+              { value: "strict", label: "strict（严格全确认）" },
+              { value: "ask_unsafe", label: "ask_unsafe（默认）" },
+              { value: "auto_allow", label: "auto_allow（自动放行）" },
+            ]}
+            className="w-[186px]"
+          />
         </div>
         <div className="flex items-center justify-between py-3">
           <div>
@@ -285,18 +289,20 @@ export function TriageSection() {
           onChange={(threadKeyPassthrough) => void updateTriage({ ...triage, threadKeyPassthrough })}
         />
       </div>
-      <div className="flex items-center justify-between py-3">
-        <span className="text-sm text-foreground">重复事件去重窗口</span>
-        <select
+      <div className="flex items-center justify-between gap-3 py-3">
+        <span className="min-w-0 flex-1 text-sm text-foreground">重复事件去重窗口</span>
+        <GlassSelect
+          aria-label="重复事件去重窗口"
           value={String(triage.dedupeWindowSec)}
-          onChange={(e) => void updateTriage({ ...triage, dedupeWindowSec: Number(e.target.value) })}
-          className="h-8 rounded-lg bg-background px-2 text-xs text-foreground outline-none"
-        >
-          <option value="0">不合并</option>
-          <option value="30">30 秒</option>
-          <option value="60">1 分钟</option>
-          <option value="300">5 分钟</option>
-        </select>
+          onChange={(v) => void updateTriage({ ...triage, dedupeWindowSec: Number(v) })}
+          options={[
+            { value: "0", label: "不合并" },
+            { value: "30", label: "30 秒" },
+            { value: "60", label: "1 分钟" },
+            { value: "300", label: "5 分钟" },
+          ]}
+          className="w-[132px]"
+        />
       </div>
     </SectionGroup>
   );

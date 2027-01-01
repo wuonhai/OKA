@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { ModalShell, Pill, RoundButton } from "../../design/controls.tsx";
+import { GlassSelect } from "../../design/Select.tsx";
 import { authStore } from "../../store/authStore.ts";
 import { useStore } from "../../store/createStore.ts";
 import {
@@ -92,10 +93,16 @@ export function AdminSection() {
         <div className="grid gap-2 sm:grid-cols-2">
           <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="用户名" className="h-9 rounded-xl bg-background px-3 text-xs outline-none" />
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="初始密码（≥8位）" className="h-9 rounded-xl bg-background px-3 text-xs outline-none" />
-          <select value={role} onChange={(e) => setRole(e.target.value as AccountRole)} className="h-9 rounded-xl bg-background px-3 text-xs outline-none">
-            <option value="user">user（普通用户）</option>
-            <option value="admin">admin（管理员）</option>
-          </select>
+          <GlassSelect
+            aria-label="账号角色"
+            value={role}
+            onChange={(v) => setRole(v as AccountRole)}
+            options={[
+              { value: "user", label: "user（普通用户）" },
+              { value: "admin", label: "admin（管理员）" },
+            ]}
+            className="w-full"
+          />
           <input value={tokenLimit} onChange={(e) => setTokenLimit(e.target.value)} placeholder="Token 限额（留空不限）" className="h-9 rounded-xl bg-background px-3 text-xs outline-none" />
           <input
             type="number"

@@ -206,6 +206,73 @@ func buildBaseReminder(t *store.Tenant, extraCustom, disabledJSON string) string
 	return sb.String()
 }
 
+// SanitizeWireMessages guarantees strict OpenAI/DeepSeek tool-call wire integrity:
+//   - Drops empty/duplicate IDs from assistant.ToolCalls (keeping the assistant message safe).
+//   - Keeps matching role=="tool" replies immediately after their assistant(tool_calls),
+//     deduplicated by ToolCallID and ordered to match valid ToolCalls.
+//   - Synthesizes "[tool execution interrupted before completion]" for every missing
+//     tool_call_id so an interrupted/crashed turn never poisons later turns with HTTP 400.
+//   - Drops orphaned role=="tool" messages with no matching preceding assistant.ToolCalls.
+func SanitizeWireMessages(in []llm.ChatTurnMessage) []llm.ChatTurnMessage {
+	if len(in) == 0 {
+		return in
+	}
+	out := make([]llm.ChatTurnMessage, 0, len(in))
+	i := 0
+	for i < len(in) {
+		m := in[i]
+		if m.Role == "tool" {
+			i++
+			continue
+		}
+		if m.Role == "assistant" && len(m.ToolCalls) > 0 {
+			validCalls := make([]llm.ToolCall, 0, len(m.ToolCalls))
+			validSet := make(map[string]bool, len(m.ToolCalls))
+			for _, tc := range m.ToolCalls {
+				if strings.TrimSpace(tc.ID) == "" || validSet[tc.ID] {
+					continue
+				}
+				validSet[tc.ID] = true
+				validCalls = append(validCalls, tc)
+			}
+			if len(validCalls) == 0 {
+				m.ToolCalls = nil
+				out = append(out, m)
+				i++
+				continue
+			}
+			m.ToolCalls = validCalls
+			out = append(out, m)
+			i++
+			matched := make(map[string]llm.ChatTurnMessage, len(validCalls))
+			for i < len(in) && in[i].Role == "tool" {
+				tm := in[i]
+				if validSet[tm.ToolCallID] {
+					if _, dup := matched[tm.ToolCallID]; !dup {
+						matched[tm.ToolCallID] = tm
+					}
+				}
+				i++
+			}
+			for _, tc := range validCalls {
+				if tm, ok := matched[tc.ID]; ok {
+					out = append(out, tm)
+				} else {
+					out = append(out, llm.ChatTurnMessage{
+						Role:       "tool",
+						ToolCallID: tc.ID,
+						Content:    "[tool execution interrupted before completion]",
+					})
+				}
+			}
+			continue
+		}
+		out = append(out, m)
+		i++
+	}
+	return out
+}
+
 // BuildWireContext constructs KV-Cache-stable LLM messages:
 //   - messages[0]: byte-static StaticSystemPrompt
 //   - messages[1] (optional): L3 compaction summary (never appended at tail!)
@@ -264,6 +331,9 @@ func (e *Engine) BuildWireContext(t *store.Tenant, threadID, latestUserPrompt st
 				ToolCalls:        en.ToolCalls,
 			})
 		}
+		// Self-heal orphaned assistant(tool_calls) / tool messages BEFORE hashing & caching
+		// so KV-Cache prefix bytes stay deterministic and poisoned threads recover immediately.
+		built = SanitizeWireMessages(built)
 		lastUser := -1
 		for i := len(built) - 1; i >= 0; i-- {
 			if built[i].Role == "user" {

@@ -1,9 +1,10 @@
-import React from "react";
+import React, { useMemo, useState } from "react";
 import { Pill, SectionGroup, Switch } from "../../design/controls.tsx";
+import { GlassSelect } from "../../design/Select.tsx";
 import { formatQuotaSummary } from "../../lib/utils.ts";
 import { authStore, getAccountQuota, isModelConfigLocked } from "../../store/authStore.ts";
 import { useStore } from "../../store/createStore.ts";
-import { deleteProvider, updateCompaction, updateRouting } from "../../store/index.ts";
+import { deleteProvider, testProviderConfig, updateCompaction, updateRouting } from "../../store/index.ts";
 import { getActiveModelRef, settingsStore } from "../../store/settingsStore.ts";
 import { openByokModal, showToast } from "../../store/uiStore.ts";
 import type { ThinkingLevelConfig, WebSearchMode } from "../../types/index.ts";
@@ -14,6 +15,26 @@ export function ModelsSection() {
   const locked = isModelConfigLocked(auth);
   const active = getActiveModelRef(settings);
   const quota = getAccountQuota(auth);
+  const [testingId, setTestingId] = useState<string | null>(null);
+
+  const modelChoices = useMemo(() => {
+    const rows: Array<{ value: string; label: string }> = [
+      { value: "", label: "跟随主模型" },
+    ];
+    for (const p of settings.providers) {
+      for (const m of p.models) {
+        rows.push({
+          value: `${p.id}::${m.id}`,
+          label: `${p.name} · ${m.id}`,
+        });
+      }
+    }
+    return rows;
+  }, [settings.providers]);
+
+  const executorValue = settings.routing?.executor
+    ? `${settings.routing.executor.providerId}::${settings.routing.executor.modelId}`
+    : "";
 
   if (locked) {
     return (
@@ -39,9 +60,9 @@ export function ModelsSection() {
   return (
     <div className="flex flex-col gap-5">
       <div className="flex items-center justify-between gap-2">
-        <div>
+        <div className="min-w-0 flex-1">
           <h3 className="text-sm font-semibold text-foreground">已配置模型供应商</h3>
-          <p className="text-xs text-muted-foreground">支持随时添加、探索、测试连接、切换主模型或删除</p>
+          <p className="text-xs text-muted-foreground">支持预设、JSON 导入、探索模型、测试连接与角色路由</p>
         </div>
         <Pill testId="open-byok-modal" primary icon="plus" label="添加供应商" onClick={() => openByokModal(null)} />
       </div>
@@ -60,6 +81,19 @@ export function ModelsSection() {
                 <div className="truncate text-xs text-muted-foreground">{p.baseUrl}</div>
               </div>
               <div className="flex shrink-0 gap-1.5">
+                <Pill
+                  disabled={testingId === p.id}
+                  label={testingId === p.id ? "测试中…" : "测试连通性"}
+                  onClick={async () => {
+                    setTestingId(p.id);
+                    try {
+                      const res = await testProviderConfig({ id: p.id, api: p.api, baseUrl: p.baseUrl });
+                      showToast(res.ok ? res.message || `连通正常 (${res.latencyMs ?? 0} ms)` : res.error || "连接失败");
+                    } finally {
+                      setTestingId(null);
+                    }
+                  }}
+                />
                 <Pill label="编辑" onClick={() => openByokModal(p)} />
                 <Pill danger label="删除" onClick={() => void deleteProvider(p.id)} />
               </div>
@@ -81,7 +115,7 @@ export function ModelsSection() {
                         if (r.ok) showToast(`已设主模型为 ${m.id}`);
                       }}
                       className={`cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition ${
-                        isPrimary ? "bg-primary text-white" : "bg-background text-foreground hover:opacity-80"
+                        isPrimary ? "bg-primary text-primary-foreground" : "bg-background text-foreground hover:opacity-80"
                       }`}
                     >
                       {isPrimary ? "★ " : ""}{m.id}
@@ -102,46 +136,65 @@ export function ModelsSection() {
       <div className="flex flex-col gap-2">
         <span className="px-1 text-xs font-semibold text-muted-foreground">推理与检索默认策略</span>
         <SectionGroup>
-          <div className="flex items-center justify-between py-3">
-            <span className="text-sm text-foreground">默认思考深度</span>
-            <select
-              value={settings.routing?.thinkingLevel ?? "high"}
-              onChange={(e) =>
-                void updateRouting({
-                  ...(settings.routing ?? {}),
-                  thinkingLevel: e.target.value as ThinkingLevelConfig,
-                })
-              }
-              className="h-8 rounded-lg bg-background px-2 text-xs text-foreground outline-none"
-            >
-              <option value="off">关闭</option>
-              <option value="minimal">极低</option>
-              <option value="low">低</option>
-              <option value="medium">中</option>
-              <option value="high">高</option>
-              <option value="max">最大</option>
-            </select>
+          <div className="flex items-center justify-between gap-3 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-sm text-foreground">执行模型（Executor）</div>
+              <div className="text-xs text-muted-foreground">可选：工具执行与子步骤使用指定模型</div>
+            </div>
+            <GlassSelect
+              testId="routing-executor-select"
+              aria-label="执行模型"
+              value={executorValue}
+              onChange={(v) => {
+                if (!v) {
+                  void updateRouting({ ...(settings.routing ?? {}), executor: null });
+                } else {
+                  const [providerId, modelId] = v.split("::");
+                  void updateRouting({ ...(settings.routing ?? {}), executor: { providerId, modelId } });
+                }
+              }}
+              options={modelChoices}
+              className="w-[210px]"
+            />
           </div>
-          <div className="flex items-center justify-between py-3">
-            <span className="text-sm text-foreground">联网搜索模式</span>
-            <select
-              value={settings.routing?.webSearch ?? "auto"}
-              onChange={(e) =>
-                void updateRouting({
-                  ...(settings.routing ?? {}),
-                  webSearch: e.target.value as WebSearchMode,
-                })
+          <div className="flex items-center justify-between gap-3 py-3">
+            <span className="min-w-0 flex-1 text-sm text-foreground">默认思考深度</span>
+            <GlassSelect
+              aria-label="默认思考深度"
+              value={(settings.routing?.thinkingLevel ?? "high") as ThinkingLevelConfig}
+              onChange={(thinkingLevel) =>
+                void updateRouting({ ...(settings.routing ?? {}), thinkingLevel })
               }
-              className="h-8 rounded-lg bg-background px-2 text-xs text-foreground outline-none"
-            >
-              <option value="auto">自动</option>
-              <option value="native">原生联网</option>
-              <option value="tools_api">Tools API</option>
-              <option value="off">关闭</option>
-            </select>
+              options={[
+                { value: "off", label: "关闭" },
+                { value: "minimal", label: "极低" },
+                { value: "low", label: "低" },
+                { value: "medium", label: "中" },
+                { value: "high", label: "高" },
+                { value: "max", label: "最大" },
+              ]}
+              className="w-[140px]"
+            />
           </div>
-          <div className="flex items-center justify-between py-3">
-            <div>
+          <div className="flex items-center justify-between gap-3 py-3">
+            <span className="min-w-0 flex-1 text-sm text-foreground">联网搜索模式</span>
+            <GlassSelect
+              aria-label="联网搜索模式"
+              value={(settings.routing?.webSearch ?? "auto") as WebSearchMode}
+              onChange={(webSearch) =>
+                void updateRouting({ ...(settings.routing ?? {}), webSearch })
+              }
+              options={[
+                { value: "auto", label: "自动" },
+                { value: "native", label: "原生联网" },
+                { value: "tools_api", label: "Tools API" },
+                { value: "off", label: "关闭" },
+              ]}
+              className="w-[140px]"
+            />
+          </div>
+          <div className="flex items-center justify-between gap-3 py-3">
+            <div className="min-w-0 flex-1">
               <div className="text-sm text-foreground">自动上下文压缩</div>
               <div className="text-xs text-muted-foreground">
                 长对话接近窗口阈值时自动总结旧消息（当前 {(settings.compaction.autoCompactPercent ?? 0) > 0 ? `${settings.compaction.autoCompactPercent}%` : "已关闭"}）

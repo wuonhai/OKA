@@ -370,4 +370,75 @@ describe("DeepSeek Round 1 E2E regression fixes", () => {
       }),
     ).toBe("余 $4.98");
   });
+
+  test("ChatView renders pending decision tray even when no message has decision_ref", async () => {
+    const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({
+          url,
+          method: init?.method,
+          body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        });
+        if (url.includes("/v1/chat/snapshot")) {
+          return new Response(
+            JSON.stringify({ messages: [], tasks: [], decisions: [], inbox: [] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+
+    authStore.setState({ connected: true, authMode: "account", token: "tok_a", baseUrl: "http://127.0.0.1:7788" });
+    chatStore.setState({
+      activeThreadId: MAIN_THREAD_ID,
+      byThread: {
+        [MAIN_THREAD_ID]: {
+          messages: [
+            {
+              id: "m_plain",
+              role: "assistant",
+              status: "streaming",
+              createdAt: 1,
+              blocks: [{ type: "text", markdown: "正在请求修改文件权限…" }],
+            },
+          ],
+          tasks: [],
+          inbox: [],
+          decisions: [
+            {
+              decisionId: "dec_orphan",
+              kind: "approval",
+              status: "pending",
+              title: "修改 src/main.ts",
+              body: "需要确认写入权限",
+              allowCustomInput: false,
+              options: [
+                { id: "approve_session", label: "本会话允许修改文件（推荐）" },
+                { id: "reject", label: "拒绝" },
+              ],
+              createdAt: 2,
+            },
+          ],
+        },
+      },
+    });
+
+    render(<ChatView compact={false} />);
+    expect(screen.getByTestId("pending-decisions-tray")).toBeInTheDocument();
+    expect(screen.getByTestId("decision-card-dec_orphan")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("本会话允许修改文件（推荐）"));
+    await waitFor(() => {
+      const resolveCall = calls.find((c) => c.url.endsWith("/v1/decisions/dec_orphan/resolve"));
+      expect(resolveCall?.method).toBe("POST");
+      expect(resolveCall?.body).toEqual({ optionId: "approve_session" });
+    });
+  });
 });

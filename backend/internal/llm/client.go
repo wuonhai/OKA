@@ -74,12 +74,18 @@ type ToolSpec struct {
 	Parameters  map[string]any `json:"parameters"`
 }
 
+type ImageAttachment struct {
+	MimeType   string
+	DataBase64 string
+}
+
 type ChatTurnMessage struct {
-	Role             string     `json:"role"` // "system" | "user" | "assistant" | "tool"
-	Content          string     `json:"content"`
-	ReasoningContent string     `json:"reasoning_content,omitempty"`
-	ToolCallID       string     `json:"tool_call_id,omitempty"`
-	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
+	Role             string            `json:"role"` // "system" | "user" | "assistant" | "tool"
+	Content          string            `json:"content"`
+	ReasoningContent string            `json:"reasoning_content,omitempty"`
+	ToolCallID       string            `json:"tool_call_id,omitempty"`
+	ToolCalls        []ToolCall        `json:"tool_calls,omitempty"`
+	Images           []ImageAttachment `json:"-"` // Ephemeral multimodal attachments (never written to SQLite)
 }
 
 type ToolCall struct {
@@ -315,7 +321,19 @@ func (c *Client) streamOpenAICompletions(ctx context.Context, vendor Vendor, req
 
 	msgs := make([]map[string]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
-		entry := map[string]any{"role": m.Role, "content": m.Content}
+		var content any = m.Content
+		if len(m.Images) > 0 {
+			parts := make([]map[string]any, 0, len(m.Images)+1)
+			parts = append(parts, map[string]any{"type": "text", "text": m.Content})
+			for _, img := range m.Images {
+				parts = append(parts, map[string]any{
+					"type":      "image_url",
+					"image_url": map[string]any{"url": "data:" + img.MimeType + ";base64," + img.DataBase64},
+				})
+			}
+			content = parts
+		}
+		entry := map[string]any{"role": m.Role, "content": content}
 		if m.ToolCallID != "" {
 			entry["tool_call_id"] = m.ToolCallID
 		}
@@ -595,7 +613,19 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req StreamRequest) (
 				})
 			}
 		default:
-			input = append(input, map[string]any{"role": m.Role, "content": m.Content})
+			var content any = m.Content
+			if len(m.Images) > 0 {
+				parts := make([]map[string]any, 0, len(m.Images)+1)
+				parts = append(parts, map[string]any{"type": "input_text", "text": m.Content})
+				for _, img := range m.Images {
+					parts = append(parts, map[string]any{
+						"type":      "input_image",
+						"image_url": "data:" + img.MimeType + ";base64," + img.DataBase64,
+					})
+				}
+				content = parts
+			}
+			input = append(input, map[string]any{"role": m.Role, "content": content})
 		}
 	}
 	payload := map[string]any{"model": req.ModelID, "input": input, "stream": true}
@@ -774,7 +804,23 @@ func (c *Client) streamAnthropic(ctx context.Context, req StreamRequest) (Stream
 			msgs = append(msgs, map[string]any{"role": "assistant", "content": blocks})
 			continue
 		}
-		msgs = append(msgs, map[string]any{"role": m.Role, "content": m.Content})
+		var content any = m.Content
+		if len(m.Images) > 0 {
+			parts := make([]map[string]any, 0, len(m.Images)+1)
+			parts = append(parts, map[string]any{"type": "text", "text": m.Content})
+			for _, img := range m.Images {
+				parts = append(parts, map[string]any{
+					"type": "image",
+					"source": map[string]any{
+						"type":       "base64",
+						"media_type": img.MimeType,
+						"data":       img.DataBase64,
+					},
+				})
+			}
+			content = parts
+		}
+		msgs = append(msgs, map[string]any{"role": m.Role, "content": content})
 	}
 	maxTok := req.MaxTokens
 	if maxTok <= 0 {

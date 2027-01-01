@@ -37,7 +37,7 @@ const StaticSystemPrompt = `你是 OKA，一名高效、简洁、可靠的个人
 可用核心工具：
 - web_search：联网搜索公开实时信息（无需 API Key）。
 - web_fetch：读取公网 HTTP(S) 网页正文。
-- inspect_document：读取上传附件（upload_id）或工作区文档；大文件传 query 流式检索或 offset/limit 分页读取。
+- inspect_document：读取上传附件（upload_id）或工作区文档；PDF 按页分页（0-based offset，默认 5 页，支持 [Page N] 全文检索）、PPTX 按幻灯片分页与 [Slide N] 检索、DOCX 支持表格/标题/页眉脚注与按行分页、XLSX 支持全工作表流式检索（无 200 行截断），CSV/MD/TXT 支持流式检索与分页。
 - create_office_doc：生成并发布 md/txt/csv/xlsx/docx/pdf 文档到资源库与聊天卡片。
 - publish_artifact：将工作区已有文件发布到资源库与聊天卡片。
 - run_script：在隔离沙箱内安全运行 JavaScript / Python / Shell 脚本。
@@ -60,6 +60,213 @@ func IsSideEffectTool(name string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+var destructiveCmdMarkers = []string{
+	"rm -rf", "rm -fr", "rmdir /s", "rd /s", "del /f", "del /s", "remove-item",
+	"format ", "diskpart", "mkfs", "dd if=", "shutdown", "reboot", "poweroff",
+	"reg delete", "reg add", "git push", "git reset --hard", "git clean -f",
+}
+
+var fileModifyMarkers = []string{
+	"tee ", "rm ", "del ", "remove-item", "mv ", "move-item", "cp ", "copy-item",
+	"mkdir", "new-item", "set-content", "add-content", "out-file", "sed -i",
+	"chmod", "chown", "fs.writefile", "fs.appendfile", "fs.rm", "fs.unlink",
+	"fs.rename", "os.remove", "os.unlink", "shutil.", "git push", "git reset",
+	"git clean", "npm install", "pip install", "reg ", "format ", "diskpart",
+}
+
+func extractShellOrScriptText(name, argsJSON string) string {
+	args, err := parseToolArgs(argsJSON)
+	if err != nil {
+		return argsJSON
+	}
+	if strings.EqualFold(name, "shell") || strings.EqualFold(name, "bash") {
+		if s, ok := args["command"].(string); ok {
+			return s
+		}
+	}
+	if s, ok := args["code"].(string); ok {
+		return s
+	}
+	return ""
+}
+
+func containsRedirectionOperator(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '>' {
+			// Ignore PowerShell/JS arrow `=>` and comparison `>=` / `->`
+			if i > 0 && (s[i-1] == '=' || s[i-1] == '-') {
+				continue
+			}
+			if i+1 < len(s) && s[i+1] == '=' {
+				continue
+			}
+			// Ignore stderr/null redirect patterns like `2>&1` or `2>$null` or `>/dev/null`
+			rest := strings.TrimSpace(s[i+1:])
+			if strings.HasPrefix(rest, "&") || strings.HasPrefix(rest, "/dev/null") || strings.HasPrefix(strings.ToLower(rest), "$null") {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func containsPythonWriteOpen(lc string) bool {
+	idx := 0
+	for {
+		pos := strings.Index(lc[idx:], "open(")
+		if pos < 0 {
+			return false
+		}
+		start := idx + pos + 5
+		end := strings.IndexByte(lc[start:], ')')
+		if end < 0 {
+			end = len(lc) - start
+		}
+		seg := lc[start : start+end]
+		for _, mode := range []string{`'w`, `"w`, `'a`, `"a`, `'x`, `"x`} {
+			if strings.Contains(seg, mode) {
+				return true
+			}
+		}
+		idx = start
+	}
+}
+
+var scriptFileWriteMarkers = []string{
+	"fs.writefile", "fs.appendfile", "fs.rm", "fs.unlink", "fs.rename",
+	"os.remove", "os.unlink", "os.rename", "os.makedirs",
+	".write_text(", ".write_bytes(", "shutil.", ".to_excel(", ".to_csv(", ".save(",
+}
+
+func isShellRuntime(name, argsJSON string) bool {
+	if name == "shell" || name == "bash" {
+		return true
+	}
+	if name != "run_script" {
+		return false
+	}
+	args, err := parseToolArgs(argsJSON)
+	if err != nil {
+		return false
+	}
+	rt, _ := args["runtime"].(string)
+	if strings.TrimSpace(rt) == "" {
+		rt, _ = args["language"].(string)
+	}
+	switch strings.ToLower(strings.TrimSpace(rt)) {
+	case "shell", "bash", "sh", "powershell", "pwsh", "cmd":
+		return true
+	default:
+		return false
+	}
+}
+
+// DoesToolModifyFiles reports whether a tool invocation modifies workspace/host
+// files or installs packages. Pure read-only shell/script queries return false.
+func DoesToolModifyFiles(name, argsJSON string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch n {
+	case "write", "edit":
+		return true
+	case "web_search", "web_fetch", "read", "ls", "find", "grep",
+		"inspect_document", "read_skill", "manage_todo", "manage_schedule",
+		"create_office_doc", "publish_artifact":
+		return false
+	case "shell", "bash", "run_script":
+		body := extractShellOrScriptText(n, argsJSON)
+		lc := strings.ToLower(body)
+		if isShellRuntime(n, argsJSON) {
+			for _, m := range fileModifyMarkers {
+				if strings.Contains(lc, m) {
+					return true
+				}
+			}
+			if containsRedirectionOperator(body) {
+				return true
+			}
+			if containsPythonWriteOpen(lc) {
+				return true
+			}
+			return false
+		}
+		// Non-shell scripts (Python/JS/etc.): NEVER treat comparison `>` as redirection!
+		if containsPythonWriteOpen(lc) {
+			return true
+		}
+		for _, m := range scriptFileWriteMarkers {
+			if strings.Contains(lc, m) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+// IsDestructiveCommand flags high-risk irreversible commands that must never
+// be covered by a session-wide file-write approval grant.
+func IsDestructiveCommand(name, argsJSON string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if n != "shell" && n != "bash" && n != "run_script" {
+		return false
+	}
+	lc := strings.ToLower(extractShellOrScriptText(n, argsJSON))
+	for _, m := range destructiveCmdMarkers {
+		if strings.Contains(lc, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// ExtractModifiedFilePaths returns candidate file paths targeted by write, edit,
+// shell, or run_script invocations so protected-path rules can guard them.
+func ExtractModifiedFilePaths(name, argsJSON string) []string {
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch n {
+	case "write", "edit":
+		if args, err := parseToolArgs(argsJSON); err == nil {
+			if p, ok := args["path"].(string); ok && strings.TrimSpace(p) != "" {
+				return []string{strings.TrimSpace(p)}
+			}
+		}
+		return nil
+	case "shell", "bash", "run_script":
+		body := extractShellOrScriptText(n, argsJSON)
+		if strings.TrimSpace(body) == "" {
+			return nil
+		}
+		var out []string
+		seen := map[string]bool{}
+		// Split on whitespace and shell delimiters while preserving path-like tokens
+		fields := strings.FieldsFunc(body, func(r rune) bool {
+			switch r {
+			case ' ', '\t', '\n', '\r', ';', '|', '&', '>', '<', '(', ')', ',', '"', '\'', '`':
+				return true
+			}
+			return false
+		})
+		for _, tok := range fields {
+			if tok == "" || strings.HasPrefix(tok, "-") || strings.Contains(tok, "://") || strings.HasPrefix(tok, "$") {
+				continue
+			}
+			if !strings.ContainsAny(tok, `/\.`) {
+				continue
+			}
+			if tok == "." || tok == ".." || seen[tok] {
+				continue
+			}
+			seen[tok] = true
+			out = append(out, tok)
+		}
+		return out
+	default:
+		return nil
 	}
 }
 

@@ -129,6 +129,8 @@ func Install(t *store.Tenant, req protocol.MarketInstallRequest) (protocol.Marke
 		AuthHeader:     entry.AuthHeader,
 		AuthPrefix:     entry.AuthPrefix,
 		APIKey:         apiKeyPtr,
+		ReadPolicy:     req.ReadPolicy,
+		WritePolicy:    req.WritePolicy,
 	})
 	if err != nil {
 		return protocol.MarketInstallResponse{}, err

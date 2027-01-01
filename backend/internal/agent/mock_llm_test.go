@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wuonhai/oka/internal/extensions"
 	"github.com/wuonhai/oka/internal/llm"
 	"github.com/wuonhai/oka/internal/memory"
 	"github.com/wuonhai/oka/internal/protocol"
@@ -304,7 +305,7 @@ func TestDurableCrashRecoveryAndCallMemoExactlyOnce(t *testing.T) {
 	eng.registerTaskWait("task_replay")
 	eng.runTurn(context.Background(), tn, "", "", thr, protocol.TaskSummary{
 		TaskID: "task_replay", Title: "回放任务", State: protocol.TaskRunning, StepLabel: "thinking", UpdatedAt: now, ThreadID: &thr,
-	}, "replay")
+	}, "replay", "")
 	if extraRuns.Load() != 0 {
 		t.Fatalf("expected completed call_memo to suppress re-execution, got %d runs", extraRuns.Load())
 	}
@@ -743,6 +744,19 @@ func TestTaintBarrierAndApprovalGate(t *testing.T) {
 					t.Fatalf("expected pending approval DecisionCard (step=%d)", step)
 				}
 				eng.SignalDecision(decID, DecisionResolution{Approved: approve, Label: map[bool]string{true: "approve", false: "reject"}[approve]})
+				// Verify visible decision_ref block was persisted in assistant message BEFORE wait completed
+				msgs, _ := ListMessages(tn, store.MainThreadID, 20)
+				sawDecRef := false
+				for _, m := range msgs {
+					for _, b := range m.Blocks {
+						if b.Type == "decision_ref" && b.DecisionID == decID {
+							sawDecRef = true
+						}
+					}
+				}
+				if !sawDecRef {
+					t.Fatalf("expected decision_ref block matching %s in assistant message, got %+v", decID, msgs)
+				}
 			}
 			waitForTaskDone(t, eng, tn, *resp.TaskID, 5*time.Second)
 			_, statErr := os.Stat(filepath.Join(tn.Dir, "out.txt"))
@@ -758,6 +772,910 @@ func TestTaintBarrierAndApprovalGate(t *testing.T) {
 	runCase("taint_approve", false, true, true, true, true)
 	runCase("taint_reject", false, false, true, true, false)
 	runCase("strict_no_taint_approve", true, true, false, true, true)
+}
+
+func TestReadOnlyShellAfterWebSearchNeedsNoApproval(t *testing.T) {
+	srv := newScriptedLLMServer(func(callIdx int, _ capturedReq) scriptedStep {
+		if callIdx == 0 {
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "insp_1", Name: "inspect_document", Arguments: `{"upload_id_or_path":"note.txt"}`}}}
+		}
+		if callIdx == 1 {
+			cmd := "echo GOOG=290.16"
+			if runtime.GOOS == "windows" {
+				cmd = "Write-Output GOOG=290.16"
+			}
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "sh_ro", Name: "shell", Arguments: fmt.Sprintf(`{"command":%q}`, cmd)}}}
+		}
+		return scriptedStep{text: "谷歌当前股价 290.16"}
+	})
+	defer srv.Close()
+	pool, tn := newMockPool(t, srv.srv.URL)
+	defer pool.CloseAll()
+	eng := NewEngine(llm.NewClient(), nil)
+	defer eng.Shutdown(context.Background())
+
+	_ = os.WriteFile(filepath.Join(tn.Dir, "note.txt"), []byte("untrusted search snippet"), 0o644)
+	pol := tn.GetSandbox()
+	pol.ApprovalMode = "ask_unsafe"
+	_ = tn.UpdateSandbox(pol)
+
+	resp, err := eng.SendUserMessage(context.Background(), tn, "", protocol.SendMessageRequest{Text: "查查谷歌今天的股价"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk := waitForTaskDone(t, eng, tn, *resp.TaskID, 15*time.Second)
+	if tk.State != protocol.TaskDone {
+		t.Fatalf("expected read-only shell after taint to complete with 0 approvals, got %+v", tk)
+	}
+	decs, _ := ListDecisions(tn)
+	if len(decs) != 0 {
+		t.Fatalf("expected 0 decisions for read-only shell, got %+v", decs)
+	}
+	if DoesToolModifyFiles("shell", `{"command":"curl -s https://example.com"}`) {
+		t.Fatal("read-only curl misclassified as modifying files")
+	}
+	if DoesToolModifyFiles("run_script", `{"language":"javascript","code":"const x = 1 => x + 1; console.log(x(2));"}`) {
+		t.Fatal("JS arrow function misclassified as shell redirection")
+	}
+	if !DoesToolModifyFiles("shell", `{"command":"echo hi > a.txt"}`) {
+		t.Fatal("shell redirection not detected as modifying files")
+	}
+	if !IsDestructiveCommand("shell", `{"command":"rm -rf /tmp/foo"}`) {
+		t.Fatal("rm -rf not detected as destructive")
+	}
+}
+
+func TestApproveSessionFileWriteOnce(t *testing.T) {
+	srv := newScriptedLLMServer(func(callIdx int, _ capturedReq) scriptedStep {
+		switch callIdx {
+		case 0:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "insp_s", Name: "inspect_document", Arguments: `{"upload_id_or_path":"note.txt"}`}}}
+		case 1:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "wr_s1", Name: "write", Arguments: `{"path":"a.txt","content":"1"}`}}}
+		case 2:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "wr_s2", Name: "write", Arguments: `{"path":"b.txt","content":"2"}`}}}
+		default:
+			return scriptedStep{text: "all written"}
+		}
+	})
+	defer srv.Close()
+	pool, tn := newMockPool(t, srv.srv.URL)
+	defer pool.CloseAll()
+	eng := NewEngine(llm.NewClient(), nil)
+	defer eng.Shutdown(context.Background())
+
+	_ = os.WriteFile(filepath.Join(tn.Dir, "note.txt"), []byte("untrusted note"), 0o644)
+	pol := tn.GetSandbox()
+	pol.ApprovalMode = "ask_unsafe"
+	_ = tn.UpdateSandbox(pol)
+
+	resp, err := eng.SendUserMessage(context.Background(), tn, "", protocol.SendMessageRequest{Text: "write two files"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decID string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		decs, _ := ListDecisions(tn)
+		for _, d := range decs {
+			if d.Status == protocol.DecisionPending {
+				decID = d.DecisionID
+				break
+			}
+		}
+		if decID != "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if decID == "" {
+		t.Fatal("expected 1st write to open approval DecisionCard")
+	}
+	decs, _ := ListDecisions(tn)
+	hasSessionOpt := false
+	for _, opt := range decs[0].Options {
+		if opt.ID == "approve_session" {
+			hasSessionOpt = true
+		}
+	}
+	if !hasSessionOpt {
+		t.Fatalf("expected approve_session option on non-destructive file modification card, got %+v", decs[0].Options)
+	}
+	eng.SignalDecision(decID, DecisionResolution{Approved: true, GrantSession: true, Label: "本会话允许修改文件"})
+
+	tk := waitForTaskDone(t, eng, tn, *resp.TaskID, 5*time.Second)
+	if tk.State != protocol.TaskDone {
+		t.Fatalf("expected task done after approve_session, got %+v", tk)
+	}
+	decsAfter, _ := ListDecisions(tn)
+	if len(decsAfter) != 1 {
+		t.Fatalf("expected ONLY 1 DecisionCard for 2 writes after approve_session, got %d", len(decsAfter))
+	}
+	if _, err := os.Stat(filepath.Join(tn.Dir, "a.txt")); err != nil {
+		t.Fatalf("expected a.txt written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tn.Dir, "b.txt")); err != nil {
+		t.Fatalf("expected b.txt written: %v", err)
+	}
+}
+
+func waitForPendingDecision(t *testing.T, tn *store.Tenant, timeout time.Duration) protocol.DecisionCard {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		decs, _ := ListDecisions(tn)
+		for _, d := range decs {
+			if d.Status == protocol.DecisionPending {
+				return d
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for pending DecisionCard")
+	return protocol.DecisionCard{}
+}
+
+func hasOptionID(d protocol.DecisionCard, optID string) bool {
+	for _, opt := range d.Options {
+		if opt.ID == optID {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveDecisionInTest(t *testing.T, eng *Engine, tn *store.Tenant, decID string, res DecisionResolution) {
+	t.Helper()
+	if _, err := tn.DB.Exec(`UPDATE decisions SET status='resolved', resolution_label=? WHERE decision_id=?`, res.Label, decID); err != nil {
+		t.Fatal(err)
+	}
+	eng.SignalDecision(decID, res)
+}
+
+func TestFirstFileWriteAsksOnceThenAllows(t *testing.T) {
+	srv := newScriptedLLMServer(func(callIdx int, _ capturedReq) scriptedStep {
+		switch callIdx {
+		case 0:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "rd_1", Name: "read", Arguments: `{"path":"seed.txt"}`}}}
+		case 1:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "wr_1", Name: "write", Arguments: `{"path":"first.txt","content":"one"}`}}}
+		case 2:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "wr_2", Name: "write", Arguments: `{"path":"second.txt","content":"two"}`}}}
+		default:
+			return scriptedStep{text: "done"}
+		}
+	})
+	defer srv.Close()
+
+	pool, tn := newMockPool(t, srv.srv.URL)
+	defer pool.CloseAll()
+	eng := NewEngine(llm.NewClient(), nil)
+	defer eng.Shutdown(context.Background())
+
+	// Seed a plain workspace file; NO taint tools invoked in this turn.
+	_ = os.WriteFile(filepath.Join(tn.Dir, "seed.txt"), []byte("clean seed"), 0o644)
+	pol := tn.GetSandbox()
+	pol.ApprovalMode = "ask_unsafe"
+	if err := tn.UpdateSandbox(pol); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := eng.SendUserMessage(context.Background(), tn, "", protocol.SendMessageRequest{Text: "read and write twice"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := waitForPendingDecision(t, tn, 3*time.Second)
+	if d.Title != "请求修改文件" || !hasOptionID(d, "approve_session") {
+		t.Fatalf("expected 1st write card with approve_session (no taint), got %+v", d)
+	}
+	if d.Body != "修改文件「first.txt」" || strings.Contains(d.Body, "参数摘要") || strings.Contains(d.Body, "{") {
+		t.Fatalf("expected concise body without raw JSON, got %+v", d)
+	}
+	eng.SignalDecision(d.DecisionID, DecisionResolution{Approved: true, GrantSession: true, Label: "本次对话允许"})
+
+	tk := waitForTaskDone(t, eng, tn, *resp.TaskID, 5*time.Second)
+	if tk.State != protocol.TaskDone {
+		t.Fatalf("expected task done, got %+v", tk)
+	}
+	decs, _ := ListDecisions(tn)
+	if len(decs) != 1 {
+		t.Fatalf("expected ONLY 1 DecisionCard for read + 2 writes after approve_session, got %d", len(decs))
+	}
+	for _, fn := range []string{"first.txt", "second.txt"} {
+		if _, err := os.Stat(filepath.Join(tn.Dir, fn)); err != nil {
+			t.Fatalf("expected %s to be written: %v", fn, err)
+		}
+	}
+}
+
+func TestSkillProtectedPathsRequireApproval(t *testing.T) {
+	srv := newScriptedLLMServer(func(callIdx int, _ capturedReq) scriptedStep {
+		switch callIdx {
+		case 0:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "w_norm1", Name: "write", Arguments: `{"path":"notes.txt","content":"n1"}`}}}
+		case 1:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "w_norm2", Name: "write", Arguments: `{"path":"notes2.txt","content":"n2"}`}}}
+		case 2:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "w_prot1", Name: "write", Arguments: `{"path":"config.toml","content":"k=1"}`}}}
+		case 3:
+			return scriptedStep{text: "phase1 done"}
+		case 4:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "w_prot2", Name: "write", Arguments: `{"path":"config.toml","content":"k=2"}`}}}
+		default:
+			return scriptedStep{text: "phase2 done"}
+		}
+	})
+	defer srv.Close()
+
+	pool, tn := newMockPool(t, srv.srv.URL)
+	defer pool.CloseAll()
+	eng := NewEngine(llm.NewClient(), nil)
+	defer eng.Shutdown(context.Background())
+
+	// Also verify YAML frontmatter protected_paths parsing + MatchProtectedSkillPath glob matching
+	fmSkill, err := extensions.SaveSkill(tn, protocol.UpsertSkillRequest{
+		Name:           "vault-guard",
+		ManualMarkdown: "---\ntitle: 密钥卫士\ndescription: 保护密钥目录\nprotected_paths:\n  - secrets/*\n---\n# body",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fmSkill.ProtectedPaths) != 1 || fmSkill.ProtectedPaths[0] != "secrets/*" {
+		t.Fatalf("expected frontmatter protected_paths [secrets/*], got %+v", fmSkill.ProtectedPaths)
+	}
+	if skTitle, pat, ok := extensions.MatchProtectedSkillPath(tn, "secrets/api.txt"); !ok || skTitle != "密钥卫士" || pat != "secrets/*" {
+		t.Fatalf("MatchProtectedSkillPath failed: ok=%v title=%q pat=%q", ok, skTitle, pat)
+	}
+
+	skTitle := "配置护栏"
+	sk, err := extensions.SaveSkill(tn, protocol.UpsertSkillRequest{
+		Name:           "cfg-guard",
+		Title:          &skTitle,
+		Description:    strPtr("保护核心配置文件"),
+		ManualMarkdown: "# guard",
+		ProtectedPaths: []string{"config.toml"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pol := tn.GetSandbox()
+	pol.ApprovalMode = "ask_unsafe"
+	_ = tn.UpdateSandbox(pol)
+
+	resp1, err := eng.SendUserMessage(context.Background(), tn, "", protocol.SendMessageRequest{Text: "write files"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1st ordinary write triggers "file_write" grant -> 2nd ordinary write runs silently
+	dNorm := waitForPendingDecision(t, tn, 3*time.Second)
+	if !strings.Contains(dNorm.Body, "notes.txt") {
+		t.Fatalf("expected 1st decision for notes.txt, got %+v", dNorm)
+	}
+	resolveDecisionInTest(t, eng, tn, dNorm.DecisionID, DecisionResolution{Approved: true, GrantSession: true, Label: "本会话允许写文件"})
+
+	// Even WITH "file_write" granted, protected config.toml MUST STILL trigger "请求修改受保护文件"
+	dProt := waitForPendingDecision(t, tn, 3*time.Second)
+	if dProt.Title != "请求修改受保护文件" || !strings.Contains(dProt.Body, "配置护栏") || !strings.Contains(dProt.Body, "config.toml") || strings.Contains(dProt.Body, "参数摘要") {
+		t.Fatalf("expected concise protected file approval card naming skill & file, got %+v", dProt)
+	}
+	resolveDecisionInTest(t, eng, tn, dProt.DecisionID, DecisionResolution{Approved: true, GrantSession: false, Label: "仅本次允许"})
+
+	tk1 := waitForTaskDone(t, eng, tn, *resp1.TaskID, 5*time.Second)
+	if tk1.State != protocol.TaskDone {
+		t.Fatalf("phase1 failed: %+v", tk1)
+	}
+	decs1, _ := ListDecisions(tn)
+	if len(decs1) != 2 {
+		t.Fatalf("expected exactly 2 decisions (notes.txt + config.toml), got %d", len(decs1))
+	}
+
+	// Disable cfg-guard skill -> config.toml is no longer protected and uses existing file_write grant (0 new cards)
+	if err := extensions.SaveDisabledSet(tn, store.MetaDisabledSkills, map[string]bool{sk.ID: true}); err != nil {
+		t.Fatal(err)
+	}
+	resp2, err := eng.SendUserMessage(context.Background(), tn, "", protocol.SendMessageRequest{Text: "write config again"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk2 := waitForTaskDone(t, eng, tn, *resp2.TaskID, 5*time.Second)
+	if tk2.State != protocol.TaskDone {
+		t.Fatalf("phase2 failed: %+v", tk2)
+	}
+	decs2, _ := ListDecisions(tn)
+	if len(decs2) != 2 {
+		t.Fatalf("expected 0 new decisions after disabling skill, got total %d", len(decs2))
+	}
+}
+
+func TestConnectorMethodPoliciesAllowAskDeny(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		executed []string
+	)
+	srv := newScriptedLLMServer(func(callIdx int, _ capturedReq) scriptedStep {
+		switch callIdx {
+		case 0:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "cc_allow", Name: "call_connector", Arguments: `{"id":"mail-mcp","method":"read_item"}`}}}
+		case 1:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "cc_ask", Name: "call_connector", Arguments: `{"id":"mail-mcp","method":"send_email"}`}}}
+		case 2:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "cc_deny", Name: "call_connector", Arguments: `{"id":"mail-mcp","method":"delete_all"}`}}}
+		case 3:
+			return scriptedStep{text: "phase1 done"}
+		case 4:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "cc_deny_auto", Name: "call_connector", Arguments: `{"id":"mail-mcp","method":"delete_all"}`}}}
+		default:
+			return scriptedStep{text: "phase2 done"}
+		}
+	})
+	defer srv.Close()
+
+	pool, tn := newMockPool(t, srv.srv.URL)
+	defer pool.CloseAll()
+	eng := NewEngine(llm.NewClient(), nil)
+	eng.RunExtraTool = func(_ context.Context, _ *store.Tenant, name, argsJSON string) (string, error) {
+		if name == "call_connector" {
+			var a struct {
+				Method string `json:"method"`
+			}
+			_ = json.Unmarshal([]byte(argsJSON), &a)
+			mu.Lock()
+			executed = append(executed, a.Method)
+			mu.Unlock()
+		}
+		return `{"ok":true}`, nil
+	}
+	defer eng.Shutdown(context.Background())
+
+	reqAuth := false
+	if _, err := extensions.SaveConnector(tn, protocol.UpsertConnectorRequest{
+		ID:          "mail-mcp",
+		Title:       "邮件连接器",
+		Description: "test mail connector",
+		Transport:   protocol.TransportMCPHTTP,
+		RequireAuth: &reqAuth,
+		MethodPolicies: map[string]protocol.PermissionAction{
+			"read_item":  protocol.PermAllow,
+			"send_email": protocol.PermAsk,
+			"delete_all": protocol.PermDeny,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pol := tn.GetSandbox()
+	pol.ApprovalMode = "ask_unsafe"
+	_ = tn.UpdateSandbox(pol)
+
+	resp1, err := eng.SendUserMessage(context.Background(), tn, "", protocol.SendMessageRequest{Text: "run mail ops"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// read_item proceeds silently; send_email opens external tool confirmation card
+	d := waitForPendingDecision(t, tn, 3*time.Second)
+	if d.Title != "请求使用外部工具（写入）" || !strings.Contains(d.Body, "send_email") || strings.Contains(d.Body, "参数摘要") {
+		t.Fatalf("expected concise external tool confirmation card for send_email, got %+v", d)
+	}
+	eng.SignalDecision(d.DecisionID, DecisionResolution{Approved: true, Label: "仅本次允许"})
+
+	tk1 := waitForTaskDone(t, eng, tn, *resp1.TaskID, 5*time.Second)
+	if tk1.State != protocol.TaskDone {
+		t.Fatalf("phase1 failed: %+v", tk1)
+	}
+	decs1, _ := ListDecisions(tn)
+	if len(decs1) != 1 {
+		t.Fatalf("expected only 1 DecisionCard (send_email); read_item allows and delete_all denies silently, got %d", len(decs1))
+	}
+	mu.Lock()
+	got1 := strings.Join(executed, ",")
+	mu.Unlock()
+	if got1 != "read_item,send_email" {
+		t.Fatalf("expected executed [read_item,send_email], got %q", got1)
+	}
+
+	// Verify PermDeny STILL blocks even in auto_allow mode (no DecisionCard, no execution)
+	pol.ApprovalMode = "auto_allow"
+	_ = tn.UpdateSandbox(pol)
+	resp2, err := eng.SendUserMessage(context.Background(), tn, "", protocol.SendMessageRequest{Text: "try delete in auto_allow"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk2 := waitForTaskDone(t, eng, tn, *resp2.TaskID, 5*time.Second)
+	if tk2.State != protocol.TaskDone {
+		t.Fatalf("phase2 failed: %+v", tk2)
+	}
+	decs2, _ := ListDecisions(tn)
+	if len(decs2) != 1 {
+		t.Fatalf("expected 0 new DecisionCards for PermDeny in auto_allow, got total %d", len(decs2))
+	}
+	mu.Lock()
+	got2 := strings.Join(executed, ",")
+	mu.Unlock()
+	if got2 != "read_item,send_email" {
+		t.Fatalf("expected delete_all NEVER executed, got %q", got2)
+	}
+}
+
+func TestMCPDeclaredReadWriteAnnotationsAndSessionGrant(t *testing.T) {
+	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "sess_test_1")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": "2024-11-05"},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{
+						{"name": "list_issues", "description": "List issues", "annotations": map[string]any{"readOnlyHint": true}},
+						{"name": "create_issue", "description": "Create issue", "annotations": map[string]any{"readOnlyHint": false}},
+						{"name": "delete_repo", "description": "Delete repo", "annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true}},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer mcpSrv.Close()
+
+	var (
+		mu       sync.Mutex
+		executed []string
+	)
+	srv := newScriptedLLMServer(func(callIdx int, _ capturedReq) scriptedStep {
+		switch callIdx {
+		case 0:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "m_list1", Name: "call_connector", Arguments: `{"id":"gh-mcp","method":"list_issues"}`}}}
+		case 1:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "m_cr1", Name: "call_connector", Arguments: `{"id":"gh-mcp","method":"create_issue"}`}}}
+		case 2:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "m_cr2", Name: "call_connector", Arguments: `{"id":"gh-mcp","method":"create_issue"}`}}}
+		case 3:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "m_wr", Name: "write", Arguments: `{"path":"local.txt","content":"isolated"}`}}}
+		case 4:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "m_del", Name: "call_connector", Arguments: `{"id":"gh-mcp","method":"delete_repo"}`}}}
+		case 5:
+			return scriptedStep{text: "phase1 done"}
+		case 6:
+			return scriptedStep{toolCalls: []llm.ToolCall{{ID: "m_list2", Name: "call_connector", Arguments: `{"id":"gh-mcp","method":"list_issues"}`}}}
+		default:
+			return scriptedStep{text: "phase2 done"}
+		}
+	})
+	defer srv.Close()
+
+	pool, tn := newMockPool(t, srv.srv.URL)
+	defer pool.CloseAll()
+	eng := NewEngine(llm.NewClient(), nil)
+	eng.RunExtraTool = func(_ context.Context, _ *store.Tenant, name, argsJSON string) (string, error) {
+		if name == "call_connector" {
+			var a struct {
+				Method string `json:"method"`
+			}
+			_ = json.Unmarshal([]byte(argsJSON), &a)
+			mu.Lock()
+			executed = append(executed, a.Method)
+			mu.Unlock()
+		}
+		return `{"ok":true}`, nil
+	}
+	defer eng.Shutdown(context.Background())
+
+	reqAuth := false
+	ep := mcpSrv.URL
+	if _, err := extensions.SaveConnector(tn, protocol.UpsertConnectorRequest{
+		ID:          "gh-mcp",
+		Title:       "GitHub MCP",
+		Description: "test github mcp",
+		Transport:   protocol.TransportMCPHTTP,
+		Endpoint:    &ep,
+		RequireAuth: &reqAuth,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	probe := extensions.ProbeConnectorWithClient(context.Background(), tn, "gh-mcp", mcpSrv.Client())
+	if probe["ok"] != true {
+		t.Fatalf("expected MCP probe ok, got %+v", probe)
+	}
+	toolsList, _ := probe["tools"].([]string)
+	metas, _ := probe["toolMetas"].([]protocol.ConnectorToolMeta)
+	if len(toolsList) != 3 || len(metas) != 3 {
+		t.Fatalf("expected 3 discovered tools & metas, got tools=%+v metas=%+v", toolsList, metas)
+	}
+	cv, ok := extensions.GetConnector(tn, "gh-mcp")
+	if !ok || len(cv.DiscoveredTools) != 3 {
+		t.Fatalf("expected DiscoveredTools persisted in connector.json, got %+v", cv)
+	}
+	if cv.ReadPolicy != protocol.PermAllow || cv.WritePolicy != protocol.PermAsk {
+		t.Fatalf("expected default readPolicy=allow writePolicy=ask, got read=%s write=%s", cv.ReadPolicy, cv.WritePolicy)
+	}
+
+	pol := tn.GetSandbox()
+	pol.ApprovalMode = "ask_unsafe"
+	_ = tn.UpdateSandbox(pol)
+
+	resp1, err := eng.SendUserMessage(context.Background(), tn, "", protocol.SendMessageRequest{Text: "mcp ops"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. list_issues (readOnlyHint:true, readPolicy:allow) -> 0 cards; create_issue -> concise external tool write card
+	dCr := waitForPendingDecision(t, tn, 3*time.Second)
+	if dCr.Title != "请求使用外部工具（写入）" || !hasOptionID(dCr, "approve_session") || !strings.Contains(dCr.Body, "create_issue") || strings.Contains(dCr.Body, "参数摘要") {
+		t.Fatalf("expected concise MCP write confirmation with approve_session, got %+v", dCr)
+	}
+	resolveDecisionInTest(t, eng, tn, dCr.DecisionID, DecisionResolution{Approved: true, GrantSession: true, Label: "本次对话允许"})
+
+	// 2. 2nd create_issue -> 0 cards; local write MUST still ask (scope isolation from mcp:gh-mcp:write!)
+	dWr := waitForPendingDecision(t, tn, 3*time.Second)
+	if dWr.Title != "请求修改文件" || dWr.Body != "修改文件「local.txt」" {
+		t.Fatalf("expected local write to remain ungranted after MCP write grant, got %+v", dWr)
+	}
+	resolveDecisionInTest(t, eng, tn, dWr.DecisionID, DecisionResolution{Approved: true, GrantSession: false, Label: "仅本次允许"})
+
+	// 3. delete_repo (destructiveHint:true) -> MUST ask WITHOUT approve_session!
+	dDel := waitForPendingDecision(t, tn, 3*time.Second)
+	if dDel.Title != "请求使用外部工具（写入）" || hasOptionID(dDel, "approve_session") || !strings.Contains(dDel.Body, "delete_repo") || !strings.Contains(dDel.Body, "高风险操作") {
+		t.Fatalf("expected destructive MCP tool to disallow approve_session, got %+v", dDel)
+	}
+	resolveDecisionInTest(t, eng, tn, dDel.DecisionID, DecisionResolution{Approved: true, GrantSession: false, Label: "仅本次允许"})
+
+	tk1 := waitForTaskDone(t, eng, tn, *resp1.TaskID, 5*time.Second)
+	if tk1.State != protocol.TaskDone {
+		t.Fatalf("phase1 failed: %+v", tk1)
+	}
+	decs1, _ := ListDecisions(tn)
+	if len(decs1) != 3 {
+		t.Fatalf("expected exactly 3 decisions (create_issue#1, local write, delete_repo), got %d", len(decs1))
+	}
+
+	// 4. Switch readPolicy to "ask" while preserving DiscoveredTools -> list_issues now asks!
+	askPol := protocol.PermAsk
+	updated, err := extensions.SaveConnector(tn, protocol.UpsertConnectorRequest{
+		ID:          "gh-mcp",
+		Title:       "GitHub MCP",
+		Description: "test github mcp",
+		Transport:   protocol.TransportMCPHTTP,
+		Endpoint:    &ep,
+		RequireAuth: &reqAuth,
+		ReadPolicy:  &askPol,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.DiscoveredTools) != 3 {
+		t.Fatalf("expected SaveConnector to preserve DiscoveredTools, got %+v", updated.DiscoveredTools)
+	}
+	resp2, err := eng.SendUserMessage(context.Background(), tn, "", protocol.SendMessageRequest{Text: "list again"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dRd := waitForPendingDecision(t, tn, 3*time.Second)
+	if dRd.Title != "请求使用外部工具（读取）" || !strings.Contains(dRd.Body, "list_issues") {
+		t.Fatalf("expected concise MCP read confirmation after readPolicy=ask, got %+v", dRd)
+	}
+	resolveDecisionInTest(t, eng, tn, dRd.DecisionID, DecisionResolution{Approved: true, Label: "仅本次允许"})
+	tk2 := waitForTaskDone(t, eng, tn, *resp2.TaskID, 5*time.Second)
+	if tk2.State != protocol.TaskDone {
+		t.Fatalf("phase2 failed: %+v", tk2)
+	}
+	mu.Lock()
+	got := strings.Join(executed, ",")
+	mu.Unlock()
+	if got != "list_issues,create_issue,create_issue,delete_repo,list_issues" {
+		t.Fatalf("unexpected MCP execution sequence: %q", got)
+	}
+}
+
+func TestSanitizeWireMessagesHealsOrphanedToolCalls(t *testing.T) {
+	// (a) assistant(tool_calls=[c1, c2]) followed directly by user -> synthesize both c1 & c2
+	inA := []llm.ChatTurnMessage{
+		{Role: "system", Content: "sys"},
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "c1", Name: "run_script"}, {ID: "c2", Name: "read"}}},
+		{Role: "user", Content: "今天谷歌的股价是多少钱"},
+	}
+	outA := SanitizeWireMessages(inA)
+	if len(outA) != 5 {
+		t.Fatalf("case (a) expected 5 messages, got %d: %+v", len(outA), outA)
+	}
+	if outA[2].Role != "tool" || outA[2].ToolCallID != "c1" || outA[2].Content != "[tool execution interrupted before completion]" {
+		t.Fatalf("case (a) unexpected outA[2]: %+v", outA[2])
+	}
+	if outA[3].Role != "tool" || outA[3].ToolCallID != "c2" || outA[3].Content != "[tool execution interrupted before completion]" {
+		t.Fatalf("case (a) unexpected outA[3]: %+v", outA[3])
+	}
+	if outA[4].Role != "user" || outA[4].Content != "今天谷歌的股价是多少钱" {
+		t.Fatalf("case (a) unexpected outA[4]: %+v", outA[4])
+	}
+
+	// (b) partial batch (has c1, missing c2) -> keep c1, synthesize only c2
+	inB := []llm.ChatTurnMessage{
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "c1", Name: "read"}, {ID: "c2", Name: "shell"}}},
+		{Role: "tool", ToolCallID: "c1", Content: "ok-c1"},
+		{Role: "user", Content: "next"},
+	}
+	outB := SanitizeWireMessages(inB)
+	if len(outB) != 4 || outB[1].ToolCallID != "c1" || outB[1].Content != "ok-c1" || outB[2].ToolCallID != "c2" || outB[2].Content != "[tool execution interrupted before completion]" {
+		t.Fatalf("case (b) unexpected outB: %+v", outB)
+	}
+
+	// (c) orphaned tool messages without matching preceding assistant.ToolCalls -> dropped; empty ID stripped
+	inC := []llm.ChatTurnMessage{
+		{Role: "user", Content: "hi"},
+		{Role: "tool", ToolCallID: "orphan_1", Content: "stale"},
+		{Role: "assistant", Content: "safe", ToolCalls: []llm.ToolCall{{ID: "", Name: "bad"}}},
+		{Role: "tool", ToolCallID: "orphan_2", Content: "stale2"},
+	}
+	outC := SanitizeWireMessages(inC)
+	if len(outC) != 2 || outC[0].Role != "user" || outC[1].Role != "assistant" || outC[1].Content != "safe" || len(outC[1].ToolCalls) != 0 {
+		t.Fatalf("case (c) unexpected outC: %+v", outC)
+	}
+
+	// (d) End-to-end mock LLM turn on a poisoned thread enforces strict OpenAI/DeepSeek tool_call rule -> HTTP 200
+	srv := newScriptedLLMServer(func(_ int, req capturedReq) scriptedStep {
+		for i := 0; i < len(req.Messages); i++ {
+			msg := req.Messages[i]
+			if msg["role"] == "tool" {
+				return scriptedStep{httpStatus: http.StatusBadRequest, httpBody: `{"error":"orphan tool message"}`}
+			}
+			if msg["role"] == "assistant" {
+				tcs, _ := msg["tool_calls"].([]any)
+				if len(tcs) > 0 {
+					want := make(map[string]bool, len(tcs))
+					for _, rawTC := range tcs {
+						m, _ := rawTC.(map[string]any)
+						id, _ := m["id"].(string)
+						want[id] = true
+					}
+					for len(want) > 0 {
+						i++
+						if i >= len(req.Messages) || req.Messages[i]["role"] != "tool" {
+							return scriptedStep{httpStatus: http.StatusBadRequest, httpBody: `{"error":"insufficient tool messages following tool_calls message"}`}
+						}
+						tid, _ := req.Messages[i]["tool_call_id"].(string)
+						if !want[tid] {
+							return scriptedStep{httpStatus: http.StatusBadRequest, httpBody: `{"error":"unexpected tool_call_id"}`}
+						}
+						delete(want, tid)
+					}
+				}
+			}
+		}
+		return scriptedStep{text: "healed-ok"}
+	})
+	defer srv.Close()
+
+	pool, tn := newMockPool(t, srv.srv.URL)
+	defer pool.CloseAll()
+	eng := NewEngine(llm.NewClient(), nil)
+	defer eng.Shutdown(context.Background())
+
+	thr := store.MainThreadID
+	if _, err := AppendTurnEntry(tn.DB, TurnEntry{
+		ThreadID:  thr,
+		TaskID:    "task_poison",
+		Role:      "assistant",
+		ToolCalls: []llm.ToolCall{{ID: "poison_c1", Name: "run_script", Arguments: `{}`}, {ID: "poison_c2", Name: "read", Arguments: `{}`}},
+		Kind:      "assistant",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tn.TurnEntryRev.Add(1)
+
+	resp, err := eng.SendUserMessage(context.Background(), tn, "", protocol.SendMessageRequest{Text: "今天谷歌的股价是多少钱"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk := waitForTaskDone(t, eng, tn, *resp.TaskID, 5*time.Second)
+	if tk.State != protocol.TaskDone {
+		t.Fatalf("expected healed turn to complete HTTP 200, got %+v", tk)
+	}
+	msgs, _ := ListMessages(tn, thr, 10)
+	foundHealed := false
+	for _, m := range msgs {
+		for _, b := range m.Blocks {
+			if strings.Contains(b.Markdown, "healed-ok") {
+				foundHealed = true
+			}
+		}
+	}
+	if !foundHealed {
+		t.Fatalf("expected healed-ok reply on poisoned thread, got %+v", msgs)
+	}
+}
+
+func TestRecoverTenantFinalizesRunningToolCapsules(t *testing.T) {
+	pool, tn := newMockPool(t, "http://127.0.0.1:1")
+	defer pool.CloseAll()
+	eng := NewEngine(llm.NewClient(), nil)
+	defer eng.Shutdown(context.Background())
+
+	thr := store.MainThreadID
+	now := store.NowMs()
+	for _, tc := range []struct {
+		id     string
+		status protocol.MessageStatus
+	}{
+		{"m_stream", protocol.StatusStreaming},
+		{"m_stopped", protocol.StatusStopped},
+		{"m_error", protocol.StatusError},
+	} {
+		if err := SaveMessage(tn, protocol.ChatMessage{
+			ID:        tc.id,
+			Role:      protocol.RoleMsgAssistant,
+			Status:    tc.status,
+			CreatedAt: now,
+			ThreadID:  &thr,
+			Blocks: []protocol.MessageBlock{
+				{Type: "tool_capsule", ToolName: "run_script", CallID: "c_" + tc.id, Label: "运行脚本", State: protocol.CapsuleRunning},
+				{Type: "tool_capsule", ToolName: "read", CallID: "ok_" + tc.id, Label: "读取文件", State: protocol.CapsuleDone},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := eng.RecoverTenant(context.Background(), tn); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := ListMessages(tn, thr, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 3 {
+		t.Fatalf("expected 3 messages, got %d", len(msgs))
+	}
+	for _, m := range msgs {
+		if m.Status == protocol.StatusStreaming {
+			t.Fatalf("message %s remained streaming after RecoverTenant", m.ID)
+		}
+		if m.Blocks[0].State != protocol.CapsuleFailed || m.Blocks[0].Detail == nil || *m.Blocks[0].Detail != "任务已中断" {
+			t.Fatalf("message %s stuck tool_capsule not finalized: %+v", m.ID, m.Blocks[0])
+		}
+		if m.Blocks[1].State != protocol.CapsuleDone {
+			t.Fatalf("message %s healthy CapsuleDone should remain unchanged: %+v", m.ID, m.Blocks[1])
+		}
+	}
+}
+
+func TestReadOnlyPythonScriptWithGreaterThanNeedsNoApproval(t *testing.T) {
+	pyRead := `{"runtime":"python","code":"import os\nfiles = []\nfor root, _, names in os.walk('.'):\n    files.extend(names)\nif len(files) > 0:\n    print(len(files))\n"}`
+	if DoesToolModifyFiles("run_script", pyRead) {
+		t.Fatal("read-only Python script with `>` comparison misclassified as modifying files")
+	}
+	jsRead := `{"language":"javascript","code":"const files = ['a.xlsx']; if (files.length > 0) console.log(files[0]);"}`
+	if DoesToolModifyFiles("run_script", jsRead) {
+		t.Fatal("read-only JS script with `>` comparison misclassified as modifying files")
+	}
+	// True script writes MUST still be caught
+	for _, wrArgs := range []string{
+		`{"runtime":"python","code":"open('out.txt','w').write('hi')"}`,
+		`{"runtime":"python","code":"df.to_excel('report.xlsx')"}`,
+		`{"language":"python","code":"import shutil\nshutil.copy('a','b')"}`,
+		`{"language":"javascript","code":"fs.writeFileSync('a.txt','hi')"}`,
+		`{"runtime":"shell","code":"echo hi > out.txt"}`,
+	} {
+		if !DoesToolModifyFiles("run_script", wrArgs) {
+			t.Fatalf("expected write script %s to be detected as modifying files", wrArgs)
+		}
+	}
+}
+
+func TestAgentVisionHTTP400GracefulFallback(t *testing.T) {
+	srv := newScriptedLLMServer(func(callIdx int, req capturedReq) scriptedStep {
+		if callIdx == 0 {
+			if !strings.Contains(req.Body, `"image_url"`) {
+				return scriptedStep{httpStatus: http.StatusInternalServerError, httpBody: `{"error":"expected image_url on call 0"}`}
+			}
+			return scriptedStep{httpStatus: http.StatusBadRequest, httpBody: `{"error":{"message":"image_url is unsupported by this text-only model"}}`}
+		}
+		if strings.Contains(req.Body, `"image_url"`) {
+			return scriptedStep{httpStatus: http.StatusInternalServerError, httpBody: `{"error":"expected images stripped on fallback retry"}`}
+		}
+		if !strings.Contains(req.Body, "不支持直接查看图片") {
+			return scriptedStep{httpStatus: http.StatusInternalServerError, httpBody: `{"error":"expected fallback note on retry"}`}
+		}
+		return scriptedStep{text: "请切换支持视觉的模型"}
+	})
+	defer srv.Close()
+
+	pool, tn := newMockPool(t, srv.srv.URL)
+	defer pool.CloseAll()
+	eng := NewEngine(llm.NewClient(), nil)
+	defer eng.Shutdown(context.Background())
+
+	imgBytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x00}
+	if err := os.WriteFile(filepath.Join(tn.UploadsDir, "up_img1"), imgBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := eng.SendUserMessage(context.Background(), tn, "", protocol.SendMessageRequest{
+		Text:        "这张图里是什么",
+		Attachments: []protocol.ChatAttachmentRef{{ID: "up_img1", Name: "shot.png", Mime: "image/png", Size: uint64(len(imgBytes))}},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk := waitForTaskDone(t, eng, tn, *resp.TaskID, 5*time.Second)
+	if tk.State != protocol.TaskDone {
+		t.Fatalf("expected graceful TaskDone after vision fallback, got %+v", tk)
+	}
+	if len(srv.Requests()) != 2 {
+		t.Fatalf("expected 2 LLM requests (multimodal + text fallback), got %d", len(srv.Requests()))
+	}
+	msgs, _ := ListMessages(tn, store.MainThreadID, 10)
+	found := false
+	for _, m := range msgs {
+		for _, b := range m.Blocks {
+			if strings.Contains(b.Markdown, "请切换支持视觉的模型") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected fallback assistant reply, got %+v", msgs)
+	}
+}
+
+func TestGenerateChannelAckSkipsShortGreetingAndUsesFallback(t *testing.T) {
+	// 1. Short pure greetings with no attachments return ""
+	poolFaux, tnFaux := newMockPool(t, "http://127.0.0.1:1")
+	defer poolFaux.CloseAll()
+	engFaux := NewEngine(llm.NewClient(), nil)
+	if got := engFaux.GenerateChannelAck(context.Background(), tnFaux, "你好", nil); got != "" {
+		t.Fatalf("expected empty ack for greeting, got %q", got)
+	}
+	if got := engFaux.GenerateChannelAck(context.Background(), tnFaux, "  ok! ", nil); got != "" {
+		t.Fatalf("expected empty ack for ok, got %q", got)
+	}
+
+	// 2. Unconfigured/faux model fallback for PDF attachment includes filename
+	if _, err := poolFaux.UpsertProvider(tnFaux, protocol.UpsertProviderRequest{ID: "faux", Name: "Faux", API: "faux"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = poolFaux.UpdateRouting(tnFaux, protocol.ModelRoutingConfig{Primary: protocol.ModelRef{ProviderID: "faux", ModelID: "faux-1"}}.Normalized())
+	// Remove mock provider so resolveProvider falls back to faux
+	_, _ = poolFaux.DeleteProvider(tnFaux, "mock")
+	pdfAtt := []protocol.ChatAttachmentRef{{ID: "up_1", Name: "paper.pdf", Mime: "application/pdf", Size: 1024}}
+	if got := engFaux.GenerateChannelAck(context.Background(), tnFaux, "帮我总结这篇论文", pdfAtt); !strings.Contains(got, "paper.pdf") {
+		t.Fatalf("expected PDF filename in fallback ack, got %q", got)
+	}
+	imgAtt := []protocol.ChatAttachmentRef{{ID: "up_2", Name: "photo.png", Mime: "image/png", Size: 512}}
+	if got := engFaux.GenerateChannelAck(context.Background(), tnFaux, "看看这张图", imgAtt); !strings.Contains(got, "图片") {
+		t.Fatalf("expected image fallback ack, got %q", got)
+	}
+
+	// 3. Real mock LLM returns concise single-line ack and writes ZERO rows to turn_entries
+	srv := newScriptedLLMServer(func(_ int, req capturedReq) scriptedStep {
+		if strings.Contains(req.Body, `"tools"`) {
+			return scriptedStep{httpStatus: http.StatusBadRequest, httpBody: `{"error":"ack must pass no tools"}`}
+		}
+		return scriptedStep{text: "「收到你的《paper.pdf》了，我先看看内容，马上整理给你～」\n多余的第二行"}
+	})
+	defer srv.Close()
+	pool, tn := newMockPool(t, srv.srv.URL)
+	defer pool.CloseAll()
+	eng := NewEngine(llm.NewClient(), nil)
+	got := eng.GenerateChannelAck(context.Background(), tn, "帮我总结", pdfAtt)
+	if got != "收到你的《paper.pdf》了，我先看看内容，马上整理给你～" {
+		t.Fatalf("unexpected cleaned micro LLM ack: %q", got)
+	}
+	var cnt int
+	_ = tn.DB.QueryRow(`SELECT COUNT(*) FROM turn_entries`).Scan(&cnt)
+	if cnt != 0 {
+		t.Fatalf("GenerateChannelAck MUST NOT write turn_entries, got %d rows", cnt)
+	}
 }
 
 func TestLeakCheckGoroutinesAndRSS(t *testing.T) {

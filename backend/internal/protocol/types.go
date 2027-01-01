@@ -993,6 +993,15 @@ const (
 	TransportCLIHelper ConnectorTransport = "cli_helper"
 )
 
+type ConnectorToolMeta struct {
+	Name                 string `json:"name"`
+	Description          string `json:"description,omitempty"`
+	Access               string `json:"access"` // "read" | "write"
+	DestructiveHint      bool   `json:"destructiveHint,omitempty"`
+	RequiresConfirmation bool   `json:"requiresConfirmation,omitempty"`
+	Source               string `json:"source,omitempty"` // "mcp_annotation" | "inferred"
+}
+
 type ConnectorView struct {
 	ID                string                      `json:"id"`
 	Title             string                      `json:"title"`
@@ -1010,6 +1019,9 @@ type ConnectorView struct {
 	OnlyReviewedTools bool                        `json:"onlyReviewedTools"`
 	ReviewedTools     []string                    `json:"reviewedTools"`
 	MethodPolicies    map[string]PermissionAction `json:"methodPolicies"`
+	ReadPolicy        PermissionAction            `json:"readPolicy,omitempty"`
+	WritePolicy       PermissionAction            `json:"writePolicy,omitempty"`
+	DiscoveredTools   []ConnectorToolMeta         `json:"discoveredTools,omitempty"`
 	Source            string                      `json:"source"`
 }
 
@@ -1033,16 +1045,19 @@ type UpsertConnectorRequest struct {
 	OnlyReviewedTools bool                        `json:"onlyReviewedTools"`
 	ReviewedTools     []string                    `json:"reviewedTools,omitempty"`
 	MethodPolicies    map[string]PermissionAction `json:"methodPolicies,omitempty"`
+	ReadPolicy        *PermissionAction           `json:"readPolicy,omitempty"`
+	WritePolicy       *PermissionAction           `json:"writePolicy,omitempty"`
 	ManualMarkdown    *string                     `json:"manualMarkdown,omitempty"`
 }
 
 type SkillView struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	Description string  `json:"description"`
-	Enabled     bool    `json:"enabled"`
-	Source      string  `json:"source"`
-	Category    *string `json:"category,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Description    string   `json:"description"`
+	Enabled        bool     `json:"enabled"`
+	Source         string   `json:"source"`
+	Category       *string  `json:"category,omitempty"`
+	ProtectedPaths []string `json:"protectedPaths,omitempty"`
 }
 
 type SkillDetailView struct {
@@ -1057,6 +1072,7 @@ type SkillDetailView struct {
 	Source          string   `json:"source"`
 	ManualMarkdown  string   `json:"manualMarkdown"`
 	References      []string `json:"references"`
+	ProtectedPaths  []string `json:"protectedPaths,omitempty"`
 }
 
 type UpsertSkillRequest struct {
@@ -1068,6 +1084,75 @@ type UpsertSkillRequest struct {
 	Enabled         *bool    `json:"enabled,omitempty"`
 	Aliases         []string `json:"aliases,omitempty"`
 	ManualMarkdown  string   `json:"manualMarkdown"`
+	ProtectedPaths  []string `json:"protectedPaths,omitempty"`
+}
+
+type ParseMCPRequest struct {
+	Raw string `json:"raw"`
+}
+
+type ParsedMCPServer struct {
+	ID            string             `json:"id"`
+	Title         string             `json:"title"`
+	Transport     ConnectorTransport `json:"transport"`
+	Endpoint      *string            `json:"endpoint,omitempty"`
+	Command       *string            `json:"command,omitempty"`
+	Args          []string           `json:"args,omitempty"`
+	AuthHeader    string             `json:"authHeader,omitempty"`
+	AuthPrefix    string             `json:"authPrefix,omitempty"`
+	HasSecret     bool               `json:"hasSecret"`
+	Conflict      bool               `json:"conflict"`
+	Summary       string             `json:"summary"`
+	MaskedEnvKeys []string           `json:"maskedEnvKeys,omitempty"`
+}
+
+type ParseMCPResponse struct {
+	Servers []ParsedMCPServer `json:"servers"`
+	Errors  []string          `json:"errors,omitempty"`
+}
+
+type ImportMCPRequest struct {
+	Raw         string            `json:"raw"`
+	SelectedIDs []string          `json:"selectedIds,omitempty"`
+	Overwrite   bool              `json:"overwrite,omitempty"`
+	ReadPolicy  *PermissionAction `json:"readPolicy,omitempty"`
+	WritePolicy *PermissionAction `json:"writePolicy,omitempty"`
+}
+
+type ImportMCPResponse struct {
+	Imported []ConnectorView `json:"imported"`
+	Skipped  []string        `json:"skipped,omitempty"`
+	Errors   []string        `json:"errors,omitempty"`
+}
+
+type ImportSkillRequest struct {
+	Source         string   `json:"source"`
+	Name           *string  `json:"name,omitempty"`
+	RawMarkdown    *string  `json:"rawMarkdown,omitempty"`
+	URL            *string  `json:"url,omitempty"`
+	ProtectedPaths []string `json:"protectedPaths,omitempty"`
+}
+
+type SkillFileEntry struct {
+	Path       string `json:"path"`
+	Name       string `json:"name"`
+	Size       int64  `json:"size"`
+	IsMarkdown bool   `json:"isMarkdown"`
+}
+
+type SkillFileContentResponse struct {
+	Path       string `json:"path"`
+	Content    string `json:"content"`
+	IsMarkdown bool   `json:"isMarkdown"`
+}
+
+type ImportProvidersRequest struct {
+	Raw string `json:"raw"`
+}
+
+type ImportProvidersResponse struct {
+	Imported []ModelProviderConfig `json:"imported"`
+	Errors   []string              `json:"errors,omitempty"`
 }
 
 type VaultSecretMeta struct {
@@ -1129,9 +1214,11 @@ type MarketCatalogResponse struct {
 }
 
 type MarketInstallRequest struct {
-	ID      string            `json:"id"`
-	Fields  map[string]string `json:"fields,omitempty"`
-	Enabled *bool             `json:"enabled,omitempty"`
+	ID          string            `json:"id"`
+	Fields      map[string]string `json:"fields,omitempty"`
+	Enabled     *bool             `json:"enabled,omitempty"`
+	ReadPolicy  *PermissionAction `json:"readPolicy,omitempty"`
+	WritePolicy *PermissionAction `json:"writePolicy,omitempty"`
 }
 
 type MarketInstallResponse struct {

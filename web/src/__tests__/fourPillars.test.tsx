@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { MessageItem } from "../components/chat/MessageItem.tsx";
@@ -74,7 +74,8 @@ describe("Four Pillars frontend upgrades", () => {
     expect(screen.getByTestId("sandbox-status-card")).toHaveTextContent("3.13.0");
     expect(screen.getByTestId("sandbox-status-card")).toHaveTextContent("bubblewrap");
 
-    fireEvent.change(screen.getByTestId("sandbox-backend-select"), { target: { value: "restricted" } });
+    fireEvent.click(screen.getByTestId("sandbox-backend-select"));
+    fireEvent.click(within(screen.getByRole("listbox")).getByRole("option", { name: /restricted/ }));
     await waitFor(() => {
       const putCall = calls.find((c) => c.url.endsWith("/v1/sandbox/policy") && c.method === "PUT");
       expect(putCall?.body).toMatchObject({ backend: "restricted" });
@@ -175,7 +176,8 @@ describe("Four Pillars frontend upgrades", () => {
     expect(screen.getByTestId("feishu-app-secret-input")).toHaveAttribute("placeholder", "已保存密钥（留空保持不变）");
     fireEvent.change(screen.getByTestId("feishu-app-id-input"), { target: { value: "cli_123" } });
     fireEvent.change(screen.getByTestId("feishu-app-secret-input"), { target: { value: "sec_xyz" } });
-    fireEvent.change(screen.getByTestId("feishu-domain-select"), { target: { value: "lark" } });
+    fireEvent.click(screen.getByTestId("feishu-domain-select"));
+    fireEvent.click(within(screen.getByRole("listbox")).getByRole("option", { name: /lark/i }));
     fireEvent.click(screen.getByText("保存配置"));
     await waitFor(() => {
       const putCfg = calls.find((c) => c.url.endsWith("/v1/channels/feishu/config") && c.method === "PUT");
