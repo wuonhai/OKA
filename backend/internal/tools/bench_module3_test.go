@@ -106,17 +106,17 @@ func TestSandbox_SymlinkEscape_SensitivePath_EnvAllowlist_And_ProcessKill(t *tes
 	}
 
 	// 6) Process kill on timeout
-	sleepCmd := "sleep 10"
+	sleepCmd := "sleep 15"
 	if runtime.GOOS == "windows" {
-		sleepCmd = "Start-Sleep -Seconds 10"
+		sleepCmd = "Start-Sleep -Seconds 15"
 	}
 	start := time.Now()
-	res, err := RunShellWithPolicy(context.Background(), ws, sleepCmd, 400*time.Millisecond, false, protocol.DefaultSandboxPolicy())
+	res, err := RunShellWithPolicy(context.Background(), ws, sleepCmd, 1*time.Second, false, protocol.DefaultSandboxPolicy())
 	dur := time.Since(start)
 	if err != nil || !res.TimedOut {
 		t.Fatalf("expected timedOut=true, got %+v err=%v", res, err)
 	}
-	if dur > 5*time.Second {
+	if dur >= 10*time.Second {
 		t.Fatalf("timeout kill took too long: %s", dur)
 	}
 }

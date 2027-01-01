@@ -69,6 +69,7 @@ func normalizeSandboxBackend(b string) string {
 var allowedSandboxEnvKeys = map[string]bool{
 	"PATH":                   true,
 	"PATHEXT":                true,
+	"SYSTEMDRIVE":            true,
 	"SYSTEMROOT":             true,
 	"WINDIR":                 true,
 	"COMSPEC":                true,
@@ -108,9 +109,15 @@ func SanitizeEnv(base []string, extra map[string]string, _ bool, tmpDir string) 
 		set(k, v)
 	}
 	if strings.TrimSpace(tmpDir) != "" {
+		appData := filepath.Join(tmpDir, "AppData", "Roaming")
+		localAppData := filepath.Join(tmpDir, "AppData", "Local")
 		_ = os.MkdirAll(tmpDir, 0o755)
+		_ = os.MkdirAll(appData, 0o755)
+		_ = os.MkdirAll(localAppData, 0o755)
 		set("HOME", tmpDir)
 		set("USERPROFILE", tmpDir)
+		set("APPDATA", appData)
+		set("LOCALAPPDATA", localAppData)
 		set("TEMP", tmpDir)
 		set("TMP", tmpDir)
 	}
@@ -407,7 +414,7 @@ func RunShellWithPolicy(ctx context.Context, root, command string, timeout time.
 	var args []string
 	if runtime.GOOS == "windows" {
 		prog = "powershell.exe"
-		args = []string{"-NoProfile", "-NonInteractive", "-Command", cmdStr}
+		args = []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-Command", cmdStr}
 	} else {
 		prog = "sh"
 		args = []string{"-c", cmdStr}
@@ -494,7 +501,7 @@ func runDetachedCommand(root, prog string, args, env []string, useBwrap bool, po
 		cmd.Env = env
 	}
 	cmd.Dir = root
-	cmd.Stdin = strings.NewReader("")
+	cmd.Stdin = nil
 	cmd.Stdout = f
 	cmd.Stderr = f
 	if err := cmd.Start(); err != nil {
@@ -526,7 +533,7 @@ func runSandboxedCommand(ctx context.Context, root, prog string, args, env []str
 		cmd.Env = env
 	}
 	cmd.Dir = root
-	cmd.Stdin = strings.NewReader("")
+	cmd.Stdin = nil
 	cmd.WaitDelay = 3 * time.Second
 	if runtime.GOOS == "windows" {
 		cmd.Cancel = func() error {

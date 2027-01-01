@@ -21,8 +21,8 @@ func runCommandWithOSIsolation(cmd *exec.Cmd) error {
 
 	const (
 		maxActiveProcs  = 64
-		maxProcessBytes = 512 << 20  // 512 MiB per process
-		maxJobBytes     = 1024 << 20 // 1 GiB total job
+		maxProcessBytes = 1024 << 20 // 1 GiB per process
+		maxJobBytes     = 2048 << 20 // 2 GiB total job
 	)
 	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{
 		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{

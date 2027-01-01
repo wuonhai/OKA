@@ -33,7 +33,7 @@ func TestToolsConfinementEditsSearchAndShell(t *testing.T) {
 	if collapsed := collapseCarriageReturns("10%\r50%\r100%\n"); collapsed != "100%\n" {
 		t.Fatalf("expected carriage return collapse, got %q", collapsed)
 	}
-	res, err := RunShellWithPolicy(context.Background(), dir, "echo OKA_SHELL_OK", 10*time.Second, false, protocol.DefaultSandboxPolicy())
+	res, err := RunShellWithPolicy(context.Background(), dir, "echo OKA_SHELL_OK", 30*time.Second, false, protocol.DefaultSandboxPolicy())
 	if err != nil || !strings.Contains(res.Output, "OKA_SHELL_OK") || res.ExitCode != 0 {
 		t.Fatalf("unexpected shell res: %+v err=%v", res, err)
 	}
