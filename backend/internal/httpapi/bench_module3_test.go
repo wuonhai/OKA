@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -727,5 +728,298 @@ func TestHostedSettingsRBACTiers(t *testing.T) {
 	// Also verify HTTP GET /v1/skills/{id}/files/... rejects encoded traversal
 	if code := do(ownerTok, http.MethodGet, "/v1/skills/tax-helper/files/%2e%2e%2fsecret", ""); code != http.StatusBadRequest && code != http.StatusNotFound {
 		t.Fatalf("expected traversal rejection on /v1/skills/.../files/..., got %d", code)
+	}
+}
+
+func TestScheduleIMAutoDeliveryAndAntiDoubleSend(t *testing.T) {
+	srv, pool, _, _ := newModule3TestServer(t, protocol.ServerModeLocal)
+	tn, err := pool.Open(store.DefaultLocalWorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Agent.Shutdown(context.Background())
+	defer srv.Channels.Shutdown()
+
+	// Seed a connected mock WeChat binding so ConnectedProvidersForTenant returns ["wechat"].
+	dispName := "测试微信"
+	if err := store.SetMetaJSON(tn.DB, store.MetaChannelBindings, map[string]channels.ChannelBindingState{
+		"wechat": {Connected: true, Status: "connected", Mode: "mock", BoundDisplayName: dispName},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if chs := srv.Channels.ConnectedProvidersForTenant(tn); len(chs) != 1 || chs[0] != "wechat" {
+		t.Fatalf("expected connected providers [wechat], got %+v", chs)
+	}
+
+	var mu sync.Mutex
+	var seenPrompts []string
+	var callCount atomic.Int32
+	blockFirst := make(chan struct{})
+	firstEntered := make(chan struct{})
+	var firstOnce sync.Once
+	faux := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		seenPrompts = append(seenPrompts, string(body))
+		mu.Unlock()
+		idx := callCount.Add(1)
+		if idx == 1 {
+			firstOnce.Do(func() { close(firstEntered) })
+			<-blockFirst
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", `{"choices":[{"delta":{"content":"scheduled ok"}}]}`)
+	}))
+	defer faux.Close()
+	testKey := "test-local-offline-000"
+	if _, err := pool.UpsertProvider(tn, protocol.UpsertProviderRequest{
+		ID: "sched-llm", Name: "Sched LLM", API: "openai-completions", BaseURL: faux.URL,
+		APIKey: &testKey, Models: []protocol.ModelOption{{ID: "m1", Label: "m1", ContextWindow: 128000}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.UpdateRouting(tn, protocol.ModelRoutingConfig{
+		Primary:   protocol.ModelRef{ProviderID: "sched-llm", ModelID: "m1"},
+		WebSearch: protocol.WebSearchOff,
+	}.Normalized()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a foreground turn so the main thread is busy.
+	if _, err := srv.Agent.SendUserMessage(context.Background(), tn, "", protocol.SendMessageRequest{Text: "foreground"}, "web"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-firstEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("foreground turn never hit faux LLM")
+	}
+
+	autoTrue := true
+	sc := protocol.Schedule{ID: "sch_q1", Title: "晨报", Prompt: "生成今日简报", AutoDeliverIM: &autoTrue}
+	if _, _, err := srv.DispatchScheduledTask(context.Background(), tn, sc); err == nil {
+		t.Fatal("expected ErrScheduleQueuedBusy when thread is busy")
+	}
+	if srv.BusyQueue.Count(tn.WorkspaceID) != 1 {
+		t.Fatalf("expected 1 queued schedule, got %d", srv.BusyQueue.Count(tn.WorkspaceID))
+	}
+
+	// Release foreground turn; OnTurnIdle must drain BusyQueue and dispatch with anti-double-send hint.
+	close(blockFirst)
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(seenPrompts)
+		var second string
+		if n >= 2 {
+			second = seenPrompts[1]
+		}
+		mu.Unlock()
+		if n >= 2 {
+			if !strings.Contains(second, "请勿再重复调用 send_im_message") {
+				t.Fatalf("expected anti-double-send system hint in dispatched schedule prompt, got %q", second)
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("expected OnTurnIdle to drain and dispatch queued schedule, seen=%d", callCount.Load())
+}
+
+func TestWorkspaceLiveStatusAndPluginRoutes(t *testing.T) {
+	srv, _, _, _ := newModule3TestServer(t, protocol.ServerModeLocal)
+	h := srv.Handler()
+	defer srv.Agent.Shutdown(context.Background())
+	defer srv.Channels.Shutdown()
+
+	// 1. GET /v1/workspace/status serializes empty arrays as [] (never null).
+	req := httptest.NewRequest(http.MethodGet, "/v1/workspace/status", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/workspace/status failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rawStatus := rec.Body.String()
+	for _, needle := range []string{`"runningTasks":[]`, `"pendingDecisions":[]`, `"activeChannels":[]`} {
+		if !strings.Contains(rawStatus, needle) {
+			t.Fatalf("expected %s in status JSON, got %s", needle, rawStatus)
+		}
+	}
+
+	// 2. Schedule create with activeHours + autoDeliverIm.
+	schBody := `{"title":"早报","prompt":"总结","kind":"daily","expression":"09:00","activeHours":{"start":"08:00","end":"20:00"},"autoDeliverIm":false}`
+	req = httptest.NewRequest(http.MethodPost, "/v1/schedules", strings.NewReader(schBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/schedules failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var created protocol.Schedule
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.ActiveHours == nil || created.ActiveHours.Start != "08:00" || created.AutoDeliverIM == nil || *created.AutoDeliverIM {
+		t.Fatalf("unexpected schedule fields: %+v", created)
+	}
+
+	// 3. Plugin routes lifecycle: list builtins, refuse delete builtin, import zip, read asset, toggle, delete.
+	req = httptest.NewRequest(http.MethodGet, "/v1/plugins", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/plugins failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var list []protocol.PluginBundleView
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list) != 4 {
+		t.Fatalf("expected 4 builtin plugins, got len=%d err=%v", len(list), err)
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, "/v1/plugins/documents-suite", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 deleting builtin plugin, got %d", rec.Code)
+	}
+
+	var zbuf bytes.Buffer
+	zw := zip.NewWriter(&zbuf)
+	addFile := func(name string, data []byte) {
+		w, _ := zw.Create(name)
+		_, _ = w.Write(data)
+	}
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3, 4}
+	addFile(".oka-plugin/plugin.json", []byte(`{"name":"http-bundle","displayName":"HTTP Bundle","icon":"assets/logo.png","description":"demo"}`))
+	addFile("assets/logo.png", pngBytes)
+	_ = zw.Close()
+
+	var mbuf bytes.Buffer
+	mw := multipart.NewWriter(&mbuf)
+	fw, _ := mw.CreateFormFile("file", "http-bundle.zip")
+	_, _ = fw.Write(zbuf.Bytes())
+	_ = mw.Close()
+
+	req = httptest.NewRequest(http.MethodPost, "/v1/plugins/import", &mbuf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/plugins/import failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var imp protocol.PluginBundleView
+	if err := json.Unmarshal(rec.Body.Bytes(), &imp); err != nil || imp.ID != "http-bundle" {
+		t.Fatalf("unexpected imported plugin: %+v err=%v", imp, err)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, imp.IconURL, nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("GET asset failed: %d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/v1/plugins/http-bundle/toggle", strings.NewReader(`{"enabled":false}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":false`) {
+		t.Fatalf("POST toggle failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, "/v1/plugins/http-bundle", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE custom plugin failed: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPDFInlineRangeAndHTMLForcedAttachment(t *testing.T) {
+	srv, pool, _, _ := newModule3TestServer(t, protocol.ServerModeLocal)
+	h := srv.Handler()
+	tn, err := pool.Open(store.DefaultLocalWorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Agent.Shutdown(context.Background())
+	defer srv.Channels.Shutdown()
+
+	// Seed a real synthetic PDF artifact.
+	pdfPath := filepath.Join(tn.ArtDir, "paper.pdf")
+	if err := os.MkdirAll(tn.ArtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := docs.WriteSimplePDF(pdfPath, "Vector Paper", []string{"Hello vector PDF"}); err != nil {
+		t.Fatal(err)
+	}
+	pdfInfo, _ := os.Stat(pdfPath)
+	now := store.NowMs()
+	if _, err := tn.DB.Exec(
+		`INSERT INTO artifacts (id, task_id, task_title, kind, title, rel_path, mime, size, preview_mode, created_at)
+		 VALUES ('art_pdf_rng', 't1', 'PDF Test', 'file', 'paper.pdf', 'paper.pdf', 'application/pdf', ?, 'pdf_pages', ?)`,
+		pdfInfo.Size(), now,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Preview returns pdfUrl pointing to ?inline=1.
+	req := httptest.NewRequest(http.MethodGet, "/v1/artifacts/art_pdf_rng/preview", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var pv protocol.DocumentPreviewPayload
+	if err := json.Unmarshal(rec.Body.Bytes(), &pv); err != nil {
+		t.Fatal(err)
+	}
+	if pv.PdfURL == nil || *pv.PdfURL != "/v1/artifacts/art_pdf_rng/download?inline=1" {
+		t.Fatalf("expected pdfUrl=/v1/artifacts/art_pdf_rng/download?inline=1, got %+v", pv.PdfURL)
+	}
+
+	// 2. Download with ?inline=1 returns inline disposition + Accept-Ranges: bytes + Range 206.
+	req = httptest.NewRequest(http.MethodGet, "/v1/artifacts/art_pdf_rng/download?inline=1", nil)
+	req.Header.Set("Range", "bytes=0-15")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206 Partial Content for Range request, got %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.HasPrefix(rec.Header().Get("Content-Disposition"), "inline;") {
+		t.Fatalf("expected inline Content-Disposition, got %q", rec.Header().Get("Content-Disposition"))
+	}
+	if rec.Header().Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("expected Accept-Ranges: bytes, got %q", rec.Header().Get("Accept-Ranges"))
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("expected nosniff header, got %q", rec.Header().Get("X-Content-Type-Options"))
+	}
+	if rec.Body.Len() != 16 || !strings.HasPrefix(rec.Body.String(), "%PDF-") {
+		t.Fatalf("unexpected ranged PDF bytes len=%d prefix=%q", rec.Body.Len(), rec.Body.String())
+	}
+
+	// 3. Without ?inline=1 stays attachment.
+	req = httptest.NewRequest(http.MethodGet, "/v1/artifacts/art_pdf_rng/download", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Disposition"), "attachment;") {
+		t.Fatalf("expected attachment without inline=1, got %d disp=%q", rec.Code, rec.Header().Get("Content-Disposition"))
+	}
+
+	// 4. text/html with ?inline=1 MUST force attachment (XSS guard).
+	htmlPath := filepath.Join(tn.ArtDir, "page.html")
+	_ = os.WriteFile(htmlPath, []byte("<script>alert(1)</script>"), 0o644)
+	if _, err := tn.DB.Exec(
+		`INSERT INTO artifacts (id, task_id, task_title, kind, title, rel_path, mime, size, preview_mode, created_at)
+		 VALUES ('art_html_xss', 't1', 'HTML Test', 'file', 'page.html', 'page.html', 'text/html; charset=utf-8', 25, 'html', ?)`,
+		now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/v1/artifacts/art_html_xss/download?inline=1", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Disposition"), "attachment;") {
+		t.Fatalf("text/html with ?inline=1 must force attachment, got %d disp=%q", rec.Code, rec.Header().Get("Content-Disposition"))
 	}
 }

@@ -7,6 +7,7 @@ import { ErrorBoundary } from "./components/layout/ErrorBoundary.tsx";
 import { MobileBottomNav } from "./components/layout/MobileNav.tsx";
 import { ShortcutsModal } from "./components/layout/ShortcutsModal.tsx";
 import { SidebarRail } from "./components/layout/SidebarRail.tsx";
+import { WorkbenchDrawer } from "./components/layout/WorkbenchDrawer.tsx";
 import { ProfileDialog } from "./components/profile/ProfileDialog.tsx";
 import { SearchModal } from "./components/search/SearchModal.tsx";
 import { SideChatModal } from "./components/threads/SideChatModal.tsx";
@@ -30,6 +31,12 @@ const GoalsView = lazy(() =>
 );
 const LibraryView = lazy(() =>
   import("./components/library/LibraryView.tsx").then((m) => ({ default: m.LibraryView })),
+);
+const PluginsView = lazy(() =>
+  import("./components/plugins/PluginsView.tsx").then((m) => ({ default: m.PluginsView })),
+);
+const ChannelsWorkspaceView = lazy(() =>
+  import("./components/channels/ChannelsWorkspaceView.tsx").then((m) => ({ default: m.ChannelsWorkspaceView })),
 );
 const SettingsModal = lazy(() =>
   import("./components/settings/SettingsModal.tsx").then((m) => ({ default: m.SettingsModal })),
@@ -82,6 +89,7 @@ export function App() {
     sidebarCollapsed: s.sidebarCollapsed,
     sideChatOpen: s.sideChatOpen,
     splitOpen: s.splitOpen,
+    workbenchOpen: s.workbenchOpen,
     drawerOpen: s.drawerOpen,
     searchOpen: s.searchOpen,
     settingsOpen: s.settingsOpen,
@@ -179,7 +187,7 @@ export function App() {
         drawerOpen: false,
         searchOpen: false,
         splitOpen: false,
-        sideChatOpen: p.route === "chat" ? !p.sideChatOpen : true,
+        sideChatOpen: p.route === "chat" ? !p.sideChatOpen : false,
       }));
       return;
     }
@@ -208,6 +216,10 @@ export function App() {
           data={ui.preview.data}
           onClose={() => uiStore.setState({ preview: null, splitOpen: false })}
         />
+      ) : ui.route === "plugins" ? (
+        <PluginsView />
+      ) : ui.route === "channels" ? (
+        <ChannelsWorkspaceView />
       ) : ui.route === "goals" ? (
         <GoalsView initialTab="goals" />
       ) : ui.route === "schedules" ? (
@@ -257,19 +269,30 @@ export function App() {
             </main>
           </div>
         ) : (
-          <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
             <ErrorBoundary resetKey={ui.route}>
               {ui.route === "chat" ? (
                 <>
-                  <ChatHeader
-                    compact={compact}
-                    showMenu={!showThreadsColumn}
-                    onToggleThreads={toggleThreads}
-                  />
-                  <ChatView compact={compact} hasFloatingMenu={compact} />
+                  <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                    <ChatHeader
+                      compact={compact}
+                      showMenu={!showThreadsColumn}
+                      onToggleThreads={toggleThreads}
+                      workbenchOpen={ui.workbenchOpen}
+                      onToggleWorkbench={
+                        ui.viewportWidth >= 1024
+                          ? () => uiStore.setState((p) => ({ workbenchOpen: !p.workbenchOpen }))
+                          : undefined
+                      }
+                    />
+                    <ChatView compact={compact} hasFloatingMenu={compact} />
+                  </div>
+                  {ui.workbenchOpen && ui.viewportWidth >= 1024 ? <WorkbenchDrawer /> : null}
                 </>
               ) : (
-                renderSecondaryPane()
+                <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                  {renderSecondaryPane()}
+                </div>
               )}
             </ErrorBoundary>
           </main>

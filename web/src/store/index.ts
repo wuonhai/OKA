@@ -9,7 +9,7 @@ import {
   consumeEmbedTokenFromWindow,
   parseAllowedAncestorOrigins,
 } from "../api/embed.ts";
-import { detectDefaultBaseUrl, issueSignedDownloadUrl, type HttpContext } from "../api/http.ts";
+import { detectDefaultBaseUrl, issueSignedDownloadUrl, resolveApiUrl, type HttpContext } from "../api/http.ts";
 import { SseClient } from "../api/sse.ts";
 import { clearIdentityForScope, identityKey, loadIdentity, resetIdentity } from "../lib/identity.ts";
 import { applyProfileRequest, ProfileChatBuffer, profileRequest } from "../lib/profileChat.ts";
@@ -27,11 +27,14 @@ import {
   type CompactionConfig,
   type ConnectorView,
   type CreateAccountRequest,
+  type CreateScheduleRequest,
   type DiscoverModelsRequest,
   type DiscoverModelsResult,
+  type ImportPluginBundleRequest,
   type MarketInstallRequest,
   type ModelProviderConfig,
   type ModelRoutingConfig,
+  type PluginBundleView,
   type PromoteMode,
   type ProviderTestResult,
   type ResolveDecisionRequest,
@@ -42,6 +45,7 @@ import {
   type TodoItem,
   type TriagePolicy,
   type UpdateAccountRequest,
+  type UpdateScheduleRequest,
   type UpsertConnectorRequest,
   type UpsertProviderRequest,
   type UpsertSkillRequest,
@@ -81,6 +85,7 @@ let searchSeq = 0;
 let searchAbort: AbortController | null = null;
 let marketSeq = 0;
 let marketAbort: AbortController | null = null;
+let liveStatusTimer: ReturnType<typeof setTimeout> | null = null;
 
 interface PendingDelta {
   tid: string;
@@ -262,6 +267,10 @@ function clearSessionCaches(): void {
   searchAbort = null;
   marketAbort?.abort();
   marketAbort = null;
+  if (liveStatusTimer) {
+    clearTimeout(liveStatusTimer);
+    liveStatusTimer = null;
+  }
   ++searchSeq;
   ++marketSeq;
   abortAllByokStreams();
@@ -719,6 +728,7 @@ export async function syncAll(): Promise<void> {
   const [
     ,
     ,
+    liveStatusRes,
     artifactsRes,
     schedulesRes,
     todosRes,
@@ -730,6 +740,7 @@ export async function syncAll(): Promise<void> {
     usageRes,
     connRes,
     skillsRes,
+    pluginsRes,
     vaultRes,
     sandboxRes,
     triageRes,
@@ -737,6 +748,7 @@ export async function syncAll(): Promise<void> {
   ] = await Promise.all([
     syncChatSnapshot(MAIN_THREAD_ID),
     syncThreads(),
+    api.workspaceStatus(),
     api.listArtifacts(),
     api.listSchedules(),
     api.listTodos(),
@@ -748,6 +760,7 @@ export async function syncAll(): Promise<void> {
     api.usageReport(),
     api.listConnectors(),
     api.listSkills(),
+    api.listPlugins(),
     api.listVaultSecrets(),
     api.getSandbox(),
     api.getTriage(),
@@ -756,6 +769,7 @@ export async function syncAll(): Promise<void> {
   if (ver !== connectionVersion) return;
 
   workspaceStore.setState({
+    liveStatus: liveStatusRes.ok && liveStatusRes.data ? liveStatusRes.data : null,
     artifacts: artifactsRes.ok && Array.isArray(artifactsRes.data) ? artifactsRes.data : [],
     schedules: schedulesRes.ok && Array.isArray(schedulesRes.data) ? schedulesRes.data : [],
     todos: todosRes.ok && Array.isArray(todosRes.data) ? todosRes.data : [],
@@ -770,11 +784,31 @@ export async function syncAll(): Promise<void> {
     usage: usageRes.ok && usageRes.data ? usageRes.data : ZERO_USAGE,
     connectors: connRes.ok && Array.isArray(connRes.data) ? connRes.data : [],
     skills: skillsRes.ok && Array.isArray(skillsRes.data) ? skillsRes.data : [],
+    plugins: pluginsRes.ok && Array.isArray(pluginsRes.data) ? pluginsRes.data : [],
     vaultSecrets: vaultRes.ok && Array.isArray(vaultRes.data) ? vaultRes.data : [],
     sandbox: sandboxRes.ok && sandboxRes.data ? sandboxRes.data : settingsStore.getState().sandbox,
     triage: triageRes.ok && triageRes.data ? triageRes.data : settingsStore.getState().triage,
     channels: channelsRes.ok && Array.isArray(channelsRes.data) ? channelsRes.data : [],
   });
+}
+
+export async function refreshLiveStatus(): Promise<void> {
+  if (!authStore.getState().connected) return;
+  const ver = connectionVersion;
+  const res = await api.workspaceStatus();
+  if (ver !== connectionVersion) return;
+  if (res.ok && res.data) {
+    workspaceStore.setState({ liveStatus: res.data });
+  }
+}
+
+export function scheduleRefreshLiveStatus(delayMs = 150): void {
+  if (!authStore.getState().connected) return;
+  if (liveStatusTimer) clearTimeout(liveStatusTimer);
+  liveStatusTimer = setTimeout(() => {
+    liveStatusTimer = null;
+    void refreshLiveStatus();
+  }, delayMs);
 }
 
 export function isQuotaAvailable(q?: AccountQuotaView | null): boolean {
@@ -948,6 +982,7 @@ export async function handleServerEvent(ev: ServerEvent): Promise<void> {
       if (task.state === "done" || task.state === "failed" || task.state === "canceled") {
         void refreshUsageAndQuota();
       }
+      scheduleRefreshLiveStatus();
       break;
     }
     case "decision.open":
@@ -959,6 +994,7 @@ export async function handleServerEvent(ev: ServerEvent): Promise<void> {
         const decisions = idx >= 0 ? d.decisions.map((x, i) => (i === idx ? dec : x)) : [...d.decisions, dec];
         return { ...d, decisions };
       });
+      scheduleRefreshLiveStatus();
       break;
     }
     case "inbox.updated": {
@@ -986,6 +1022,7 @@ export async function handleServerEvent(ev: ServerEvent): Promise<void> {
       const res = await api.listSchedules();
       if (ver !== connectionVersion) return;
       if (res.ok) workspaceStore.setState({ schedules: res.data ?? [] });
+      scheduleRefreshLiveStatus();
       break;
     }
     case "todo.changed": {
@@ -1009,6 +1046,7 @@ export async function handleServerEvent(ev: ServerEvent): Promise<void> {
     }
     case "system.status": {
       settingsStore.setState({ channels: ev.payload.channels ?? [] });
+      scheduleRefreshLiveStatus();
       break;
     }
     case "channel.qr_status": {
@@ -1019,8 +1057,10 @@ export async function handleServerEvent(ev: ServerEvent): Promise<void> {
       if (st.status === "confirmed" || st.status === "bound" || st.status === "online") {
         showToast(`${st.provider === "feishu" ? "飞书" : "个人微信"}已绑定${st.boundDisplayName ? `：${st.boundDisplayName}` : ""}`);
         void syncChannels();
+        scheduleRefreshLiveStatus();
       } else if (st.status === "expired" || st.status === "cancelled" || st.status === "failed") {
         void syncChannels();
+        scheduleRefreshLiveStatus();
       }
       break;
     }
@@ -1398,6 +1438,13 @@ export async function openArtifactPreview(artifact: Artifact): Promise<void> {
   if (data.mode === "video" && !data.videoUrl) {
     data.videoUrl = (await issueSignedDownloadUrl(httpCtx, `/v1/artifacts/${artifact.id}/download`)) ?? undefined;
   }
+  if (data.mode === "pdf_pages") {
+    const encodedPath = `/v1/artifacts/${encodeURIComponent(artifact.id)}/download`;
+    const signed = await issueSignedDownloadUrl(httpCtx, encodedPath);
+    const rawUrl = signed || resolveApiUrl(httpCtx.getBaseUrl(), data.pdfUrl || encodedPath);
+    const sep = rawUrl.includes("?") ? "&" : "?";
+    data.pdfUrl = rawUrl.includes("inline=1") ? rawUrl : `${rawUrl}${sep}inline=1`;
+  }
   uiStore.setState({ preview: { artifact, data } });
 }
 
@@ -1518,16 +1565,32 @@ export async function deleteTodo(id: string): Promise<void> {
   workspaceStore.setState((p) => ({ todos: p.todos.filter((t) => t.id !== id) }));
 }
 
-export async function createSchedule(req: Partial<Schedule>): Promise<void> {
+export function prefillAndFocusChat(query: string): void {
+  const tid = chatStore.getState().activeThreadId;
+  patchDraft(tid, (p) => ({ ...p, text: query }));
+  uiStore.setState((p) => ({
+    route: "chat",
+    searchOpen: false,
+    settingsOpen: false,
+    drawerOpen: false,
+    sideChatOpen: false,
+    splitOpen: false,
+    composerFocusSeq: p.composerFocusSeq + 1,
+  }));
+}
+
+export async function createSchedule(req: Partial<CreateScheduleRequest & Schedule>): Promise<void> {
   const res = await api.createSchedule(req);
   if (!res.ok) return showToast(res.error);
   workspaceStore.setState((p) => ({ schedules: [res.data, ...p.schedules] }));
+  scheduleRefreshLiveStatus();
 }
 
-export async function updateSchedule(id: string, req: Partial<Schedule>): Promise<void> {
+export async function updateSchedule(id: string, req: Partial<UpdateScheduleRequest & Schedule>): Promise<void> {
   const res = await api.updateSchedule(id, req);
   if (!res.ok) return showToast(res.error);
   workspaceStore.setState((p) => ({ schedules: p.schedules.map((s) => (s.id === id ? res.data : s)) }));
+  scheduleRefreshLiveStatus();
 }
 
 export async function deleteSchedule(id: string): Promise<void> {
@@ -1740,6 +1803,42 @@ export async function deleteSkill(id: string): Promise<void> {
   const res = await api.deleteSkill(id);
   if (!res.ok) return showToast(res.error);
   settingsStore.setState((p) => ({ skills: p.skills.filter((s) => s.id !== id) }));
+}
+
+export async function refreshPlugins(): Promise<void> {
+  if (!authStore.getState().connected) return;
+  const ver = connectionVersion;
+  const res = await api.listPlugins();
+  if (ver !== connectionVersion) return;
+  if (res.ok && Array.isArray(res.data)) {
+    settingsStore.setState({ plugins: res.data });
+  }
+}
+
+export async function importPlugin(
+  req: ImportPluginBundleRequest | FormData,
+): Promise<{ ok: true; plugin: PluginBundleView } | { ok: false; error: string }> {
+  const res = await api.importPlugin(req);
+  if (!res.ok) return { ok: false, error: res.error };
+  await Promise.all([refreshPlugins(), refreshConnectors(), api.listSkills().then((s) => {
+    if (s.ok && Array.isArray(s.data)) settingsStore.setState({ skills: s.data });
+  })]);
+  return { ok: true, plugin: res.data };
+}
+
+export async function togglePlugin(id: string): Promise<void> {
+  const res = await api.togglePlugin(id);
+  if (!res.ok) return showToast(res.error);
+  settingsStore.setState((p) => ({
+    plugins: p.plugins.map((pl) => (pl.id === id ? { ...pl, ...res.data } : pl)),
+  }));
+}
+
+export async function deletePlugin(id: string): Promise<void> {
+  const res = await api.deletePlugin(id);
+  if (!res.ok) return showToast(res.error);
+  settingsStore.setState((p) => ({ plugins: p.plugins.filter((pl) => pl.id !== id) }));
+  showToast("插件包已移除");
 }
 
 export async function putVaultSecret(name: string, value: string): Promise<boolean> {

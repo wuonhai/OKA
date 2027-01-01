@@ -4,6 +4,9 @@ package automation
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -256,6 +259,9 @@ func cronMatch(field string, val, minV, maxV int, normalizeSunday bool) bool {
 	return false
 }
 
+// ErrScheduleQueuedBusy signals that dispatch deferred the due schedule into BusyQueue.
+var ErrScheduleQueuedBusy = errors.New("schedule queued while thread busy")
+
 // DispatchScheduleFn posts a due schedule prompt to the main chat with sourceChannel="schedule".
 type DispatchScheduleFn func(ctx context.Context, t *store.Tenant, s protocol.Schedule) (taskID, msgID string, err error)
 
@@ -283,7 +289,7 @@ func TickDueSchedules(ctx context.Context, pool *store.Pool, nowMs int64, dispat
 
 func tickTenantDue(ctx context.Context, t *store.Tenant, nowMs int64, dispatch DispatchScheduleFn) int {
 	rows, err := t.Reader().Query(
-		`SELECT id, title, prompt, kind, expression, timezone, status, next_run_at
+		`SELECT id, title, prompt, kind, expression, timezone, status, next_run_at, delivery_target, active_hours_json, COALESCE(auto_deliver_im, 1)
 		 FROM schedules WHERE status = 'active' AND next_run_at IS NOT NULL AND next_run_at <= ?`,
 		nowMs,
 	)
@@ -294,9 +300,19 @@ func tickTenantDue(ctx context.Context, t *store.Tenant, nowMs int64, dispatch D
 	for rows.Next() {
 		var s protocol.Schedule
 		var k, st string
-		if err := rows.Scan(&s.ID, &s.Title, &s.Prompt, &k, &s.Expression, &s.Timezone, &st, &s.NextRunAt); err == nil {
+		var ahJSON sql.NullString
+		var autoIM int
+		if err := rows.Scan(&s.ID, &s.Title, &s.Prompt, &k, &s.Expression, &s.Timezone, &st, &s.NextRunAt, &s.DeliveryTarget, &ahJSON, &autoIM); err == nil {
 			s.Kind = protocol.ScheduleKind(k)
 			s.Status = protocol.ScheduleStatus(st)
+			if ahJSON.Valid && strings.TrimSpace(ahJSON.String) != "" {
+				var ah protocol.ActiveHours
+				if json.Unmarshal([]byte(ahJSON.String), &ah) == nil && ah.Start != "" && ah.End != "" {
+					s.ActiveHours = &ah
+				}
+			}
+			b := autoIM != 0
+			s.AutoDeliverIM = &b
 			due = append(due, s)
 		}
 	}
@@ -322,15 +338,22 @@ func tickTenantDue(ctx context.Context, t *store.Tenant, nowMs int64, dispatch D
 		msgID        *string
 		errCode      *string
 	}
+	nowTime := time.UnixMilli(nowMs)
 	runs := make([]runRecord, 0, len(claimedList))
 	for _, s := range claimedList {
 		var taskID, msgID, errCode string
 		outcome := "ok"
 		summary := "已投递执行：" + s.Title
-		if dispatch != nil {
+		if !IsWithinActiveHours(s.ActiveHours, s.Timezone, nowTime) {
+			outcome = "skipped_quiet_hours"
+			summary = "已跳过：当前处于免打扰时段"
+		} else if dispatch != nil {
 			tid, mid, derr := dispatch(ctx, t, s)
 			taskID, msgID = tid, mid
-			if derr != nil {
+			if errors.Is(derr, ErrScheduleQueuedBusy) {
+				outcome = "queued_busy"
+				summary = "当前对话繁忙，已加入待执行队列"
+			} else if derr != nil {
 				outcome = "error"
 				errCode = "DISPATCH_ERROR"
 				summary = derr.Error()

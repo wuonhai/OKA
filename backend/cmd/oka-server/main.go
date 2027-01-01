@@ -29,7 +29,7 @@ func main() {
 		runtime.GOMAXPROCS(2)
 	}
 	var (
-		flagConfig    = flag.String("config", "", "path to config.toml")
+		flagConfig    = flag.String("config", "", "config file (overrides OKA_CONFIG, default ~/.oka/config.toml, fallback ./config.toml)")
 		flagBind      = flag.String("bind", "", "listen address (overrides OKA_BIND)")
 		flagMode      = flag.String("mode", "", "local or server (overrides OKA_MODE)")
 		flagDataDir   = flag.String("data-dir", "", "data directory (overrides OKA_DATA_DIR)")
@@ -48,10 +48,16 @@ func main() {
 		cfg.Mode = protocol.ServerMode(*flagMode)
 	}
 	if *flagDataDir != "" {
-		cfg.DataDir = *flagDataDir
+		cfg.DataDir, err = config.ExpandHome(*flagDataDir)
+		if err != nil {
+			log.Fatalf("resolve data directory: %v", err)
+		}
 	}
 	if *flagStaticDir != "" {
-		cfg.StaticDir = *flagStaticDir
+		cfg.StaticDir, err = config.ExpandHome(*flagStaticDir)
+		if err != nil {
+			log.Fatalf("resolve static directory: %v", err)
+		}
 	}
 	staticDir := config.ResolveStaticDir(cfg.StaticDir)
 
@@ -124,17 +130,7 @@ func main() {
 			case <-appCtx.Done():
 				return
 			case <-schedTick.C:
-				automation.TickDueSchedules(appCtx, pool, store.NowMs(), func(dctx context.Context, t *store.Tenant, sc protocol.Schedule) (string, string, error) {
-					resp, err := api.Agent.SendUserMessage(dctx, t, t.GetAccountID(), protocol.SendMessageRequest{Text: sc.Prompt}, "schedule")
-					if err != nil {
-						return "", "", err
-					}
-					tid := ""
-					if resp.TaskID != nil {
-						tid = *resp.TaskID
-					}
-					return tid, resp.MessageID, nil
-				})
+				automation.TickDueSchedules(appCtx, pool, store.NowMs(), api.DispatchScheduledTask)
 			case <-evictTick.C:
 				if pool.EvictIdle(store.NowMs(), 10*60*1000) > 0 {
 					debug.FreeOSMemory()

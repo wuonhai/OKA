@@ -62,7 +62,7 @@ func ClassifyPreviewMode(name, mime string) (protocol.ArtifactKind, protocol.Art
 	}
 }
 
-func ContentDispositionAttachment(filename string) string {
+func sanitizeDispositionFilename(filename string) string {
 	clean := strings.Map(func(r rune) rune {
 		if r == '"' || r == '\r' || r == '\n' || r == '\\' {
 			return '_'
@@ -70,9 +70,19 @@ func ContentDispositionAttachment(filename string) string {
 		return r
 	}, filename)
 	if clean == "" {
-		clean = "download"
+		return "download"
 	}
+	return clean
+}
+
+func ContentDispositionAttachment(filename string) string {
+	clean := sanitizeDispositionFilename(filename)
 	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, clean, url.PathEscape(clean))
+}
+
+func ContentDispositionInline(filename string) string {
+	clean := sanitizeDispositionFilename(filename)
+	return fmt.Sprintf(`inline; filename="%s"; filename*=UTF-8''%s`, clean, url.PathEscape(clean))
 }
 
 func PreviewFile(artifactID, path, origFilename string, mode protocol.ArtifactPreviewMode, sheetIdx, offset, limit int) protocol.DocumentPreviewPayload {

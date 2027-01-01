@@ -380,6 +380,7 @@ export interface DocumentPreviewPayload {
   html?: string;
   imageUrl?: string;
   videoUrl?: string;
+  pdfUrl?: string;
   downloadUrl?: string;
   sheet?: SheetPreviewPage;
   sheets?: PreviewSheet[];
@@ -399,6 +400,11 @@ export interface WorkspaceSnapshot {
 
 export type ScheduleKind = "once" | "daily" | "weekdays" | "weekly" | "monthly" | "cron";
 
+export interface ActiveHours {
+  start: string;
+  end: string;
+}
+
 export interface Schedule {
   id: string;
   title: string;
@@ -407,9 +413,37 @@ export interface Schedule {
   expression: string;
   timezone: string;
   status: "active" | "paused" | "completed";
+  completedAt?: number | null;
   nextRunAt?: number | null;
   lastRunAt?: number | null;
+  deliveryTarget?: string | null;
+  activeHours?: ActiveHours | null;
+  autoDeliverIm?: boolean | null;
   createdAt?: number;
+}
+
+export interface CreateScheduleRequest {
+  title: string;
+  prompt: string;
+  kind: ScheduleKind;
+  expression: string;
+  timezone?: string;
+  deliveryTarget?: string | null;
+  activeHours?: ActiveHours | null;
+  autoDeliverIm?: boolean;
+}
+
+export interface UpdateScheduleRequest {
+  kind?: ScheduleKind;
+  title?: string;
+  prompt?: string;
+  status?: "active" | "paused" | "completed";
+  expression?: string;
+  timezone?: string;
+  activeHours?: ActiveHours | null;
+  clearActiveHours?: boolean;
+  autoDeliverIm?: boolean;
+  deliveryTarget?: string | null;
 }
 
 export interface ScheduleRun {
@@ -658,6 +692,7 @@ export interface MarketConnectorEntry {
   featured: boolean;
   installed: boolean;
   connected: boolean;
+  exampleQueries?: string[];
 }
 
 export interface MarketCatalogResponse {
@@ -1017,6 +1052,52 @@ export interface ImportProvidersRequest {
 export interface ImportProvidersResponse {
   imported: ModelProviderConfig[];
   errors?: string[];
+}
+
+export interface WorkspaceLiveStatus {
+  runningTasks: TaskSummary[];
+  pendingDecisions: DecisionCard[];
+  queuedSchedules: number;
+  activeChannels: string[];
+}
+
+export interface PluginShowcaseMedia {
+  type: "image";
+  url: string;
+  alt?: string;
+}
+
+export interface PluginShowcaseItem {
+  id: string;
+  text: string;
+  query: string;
+  media?: PluginShowcaseMedia;
+}
+
+export interface PluginBundleView {
+  id: string;
+  name: string;
+  displayName: string;
+  version: string;
+  description: string;
+  author: string;
+  category: string;
+  iconUrl?: string;
+  enabled: boolean;
+  source: "builtin" | "bundle" | string;
+  contentDigest?: string;
+  connectorIds: string[];
+  skillIds: string[];
+  hostBindings?: string[];
+  exampleQueries?: string[];
+  showcases?: PluginShowcaseItem[];
+  installedAt: number;
+}
+
+export interface ImportPluginBundleRequest {
+  manifestJson: string;
+  mcpJson?: string;
+  skillMarkdown?: string;
 }
 
 export const STORAGE_KEYS = {

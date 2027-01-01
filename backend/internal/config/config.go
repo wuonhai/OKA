@@ -1,4 +1,4 @@
-// Package config loads OKA v2 configuration from TOML (OKA_CONFIG or ./config.toml)
+// Package config loads OKA v2 configuration from TOML (default ~/.oka/config.toml)
 // with full OKA_* environment variable overrides and secret-redacting String().
 package config
 
@@ -115,34 +115,107 @@ func redactDBURL(u string) string {
 	return u
 }
 
+// ExpandHome also handles a quoted tilde in flags, TOML and environment values.
+func ExpandHome(path string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") && !strings.HasPrefix(path, `~\`) {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home directory: %w", err)
+	}
+	if path == "~" {
+		return home, nil
+	}
+	return filepath.Join(home, path[2:]), nil
+}
+
 func Load(explicitConfigPath string) (AppConfig, error) {
 	path := strings.TrimSpace(explicitConfigPath)
 	if path == "" {
 		path = strings.TrimSpace(os.Getenv("OKA_CONFIG"))
 	}
-	var raw string
-	if path != "" {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return AppConfig{}, fmt.Errorf("read config %s: %w", path, err)
-		}
-		raw = string(b)
-	} else if st, err := os.Stat("config.toml"); err == nil && !st.IsDir() {
-		b, err := os.ReadFile("config.toml")
-		if err != nil {
-			return AppConfig{}, fmt.Errorf("read config.toml: %w", err)
-		}
-		raw = string(b)
+	home, homeErr := os.UserHomeDir()
+	var preferred string
+	if homeErr == nil {
+		preferred = filepath.Join(home, ".oka", "config.toml")
 	}
-	return LoadWith(raw, os.LookupEnv)
+	if path == "" {
+		// Only a missing file allows fallback. An invalid or unreadable hosted
+		// configuration must never silently start a local-mode server.
+		for _, candidate := range []string{preferred, "config.toml"} {
+			if candidate == "" {
+				continue
+			}
+			if _, err := os.Lstat(candidate); os.IsNotExist(err) {
+				continue
+			} else if err != nil {
+				return AppConfig{}, fmt.Errorf("inspect config %s: %w", candidate, err)
+			}
+			path = candidate
+			break
+		}
+	}
+	if path == "" {
+		return LoadWith("", os.LookupEnv)
+	}
+	path, err := ExpandHome(path)
+	if err != nil {
+		return AppConfig{}, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return AppConfig{}, fmt.Errorf("read config %s: %w", path, err)
+	}
+	var base string
+	if preferred != "" && sameConfigFile(path, preferred) {
+		base = filepath.Dir(preferred)
+	}
+	cfg, err := loadWithBase(string(b), os.LookupEnv, base)
+	if err != nil {
+		return AppConfig{}, fmt.Errorf("load config %s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+func sameConfigFile(path, preferred string) bool {
+	if path == preferred {
+		return true
+	}
+	// Explicit paths can use a different drive-letter case or a symlink.
+	file, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	target, err := os.Stat(preferred)
+	return err == nil && os.SameFile(file, target)
 }
 
 func LoadWith(tomlText string, envFn func(string) (string, bool)) (AppConfig, error) {
+	return loadWithBase(tomlText, envFn, "")
+}
+
+func loadWithBase(tomlText string, envFn func(string) (string, bool), base string) (AppConfig, error) {
 	cfg := Default()
+	if base != "" {
+		cfg.DataDir = "data"
+	}
 	if strings.TrimSpace(tomlText) != "" {
 		if err := cfg.applyTOML(tomlText); err != nil {
 			return AppConfig{}, err
 		}
+	}
+	// Home configuration travels with the account. Preserve working-directory
+	// semantics for legacy config files, environment overrides and CLI flags.
+	for _, path := range []*string{&cfg.DataDir, &cfg.StaticDir} {
+		expanded, err := ExpandHome(*path)
+		if err != nil {
+			return AppConfig{}, err
+		}
+		if base != "" && expanded != "" && !filepath.IsAbs(expanded) {
+			expanded = filepath.Join(base, expanded)
+		}
+		*path = expanded
 	}
 	if err := cfg.applyEnv(envFn); err != nil {
 		return AppConfig{}, err
@@ -343,10 +416,18 @@ func (c *AppConfig) applyEnv(envFn func(string) (string, bool)) error {
 		c.Mode = m
 	}
 	if v, ok := get("OKA_DATA_DIR"); ok && strings.TrimSpace(v) != "" {
-		c.DataDir = strings.TrimSpace(v)
+		dir, err := ExpandHome(strings.TrimSpace(v))
+		if err != nil {
+			return err
+		}
+		c.DataDir = dir
 	}
 	if v, ok := get("OKA_STATIC_DIR"); ok && strings.TrimSpace(v) != "" {
-		c.StaticDir = strings.TrimSpace(v)
+		dir, err := ExpandHome(strings.TrimSpace(v))
+		if err != nil {
+			return err
+		}
+		c.StaticDir = dir
 	}
 	if v, ok := get("OKA_EMBED_SECRET"); ok && v != "" {
 		c.EmbedSecret = v

@@ -29,10 +29,10 @@
   --focus-ring: #0564c9;
   --bubble-user: #b7b2ab;
   --bubble-assistant: #e9eaeb;
-  --glass-bg: rgba(255, 255, 255, 0.72);
-  --glass-bg-typing: rgba(255, 255, 255, 0.80);
-  --glass-menu-bg: rgba(255, 255, 255, 0.86);
-  --glass-pill-bg: rgba(255, 255, 255, 0.76);
+  --glass-bg: rgba(255, 255, 255, 0.90);
+  --glass-bg-typing: rgba(255, 255, 255, 0.95);
+  --glass-menu-bg: rgba(255, 255, 255, 0.95);
+  --glass-pill-bg: rgba(255, 255, 255, 0.90);
   --glass-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 8px 26px rgba(0, 0, 0, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.82);
   --glass-pill-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 4px 14px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.82);
   --glass-toast-bg: rgba(18, 22, 29, 0.86);
@@ -53,10 +53,10 @@
   --focus-ring: #0074e8;
   --bubble-user: #0074e8;
   --bubble-assistant: #252628;
-  --glass-bg: rgba(35, 35, 36, 0.72);
-  --glass-bg-typing: rgba(35, 35, 36, 0.84);
-  --glass-menu-bg: rgba(35, 35, 36, 0.90);
-  --glass-pill-bg: rgba(43, 44, 46, 0.78);
+  --glass-bg: rgba(35, 35, 36, 0.88);
+  --glass-bg-typing: rgba(35, 35, 36, 0.94);
+  --glass-menu-bg: rgba(35, 35, 36, 0.96);
+  --glass-pill-bg: rgba(43, 44, 46, 0.90);
   --glass-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.52), 0 8px 28px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.10);
   --glass-pill-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.45), 0 4px 14px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.10);
   --glass-toast-bg: rgba(35, 35, 36, 0.90);
@@ -136,6 +136,37 @@ body,
 }
 .no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+.oka-pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-align: initial;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  opacity: 1;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.oka-pdf-text-layer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.oka-pdf-text-layer span.markedContent {
+  top: 0;
+  height: 0;
+}
+
+.oka-pdf-text-layer ::selection {
+  background: rgba(10, 102, 232, 0.28);
 }
 
 .oka-thin-scroll {
@@ -340,8 +371,8 @@ body,
   transform: rotate(45deg);
 }
 
-.glass-composer:focus-within,
-.glass-composer-typing:focus-within {
+.glass-composer:has(.oka-composer-textarea:focus),
+.glass-composer-typing:has(.oka-composer-textarea:focus) {
   box-shadow:
     var(--glass-shadow),
     0 0 0 2px var(--bg),

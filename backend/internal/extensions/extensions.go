@@ -30,7 +30,7 @@ import (
 //go:embed data/builtin_skills.json
 var builtinSkillsRaw []byte
 
-type promptSkillEntry struct {
+type SkillPromptMeta struct {
 	ID          string
 	Title       string
 	Description string
@@ -39,31 +39,23 @@ type promptSkillEntry struct {
 var (
 	builtinOnce         sync.Once
 	builtinSkills       []protocol.SkillDetailView
-	builtinPromptSkills []promptSkillEntry
-)
+	builtinPromptSkills []SkillPromptMeta
+	lockedBuiltinSkills map[string]bool
 
-func BuiltinSkills() []protocol.SkillDetailView {
-	builtinOnce.Do(func() {
-		_ = json.Unmarshal(builtinSkillsRaw, &builtinSkills)
-		for _, s := range builtinSkills {
-			if s.IncludeInPrompt && s.Enabled {
-				builtinPromptSkills = append(builtinPromptSkills, promptSkillEntry{
-					ID:          s.ID,
-					Title:       s.Title,
-					Description: s.Description,
-				})
-			}
-		}
-	})
-	return slices.Clone(builtinSkills)
-}
+	skillsMtimeMu    sync.Mutex
+	skillsMtimeCache = map[string]int64{}
+)
 
 func ensureBuiltinLoaded() {
 	builtinOnce.Do(func() {
 		_ = json.Unmarshal(builtinSkillsRaw, &builtinSkills)
+		lockedBuiltinSkills = make(map[string]bool, len(builtinSkills))
 		for _, s := range builtinSkills {
+			if id := strings.ToLower(strings.TrimSpace(s.ID)); id != "" {
+				lockedBuiltinSkills[id] = true
+			}
 			if s.IncludeInPrompt && s.Enabled {
-				builtinPromptSkills = append(builtinPromptSkills, promptSkillEntry{
+				builtinPromptSkills = append(builtinPromptSkills, SkillPromptMeta{
 					ID:          s.ID,
 					Title:       s.Title,
 					Description: s.Description,
@@ -73,9 +65,83 @@ func ensureBuiltinLoaded() {
 	})
 }
 
-// RenderEnabledSkillsForPromptFast builds the enabled skill catalog without
-// cloning full SKILL.md bodies or hitting SQLite again.
-func RenderEnabledSkillsForPromptFast(tenantDir, disabledJSON string) string {
+func BuiltinSkills() []protocol.SkillDetailView {
+	ensureBuiltinLoaded()
+	return slices.Clone(builtinSkills)
+}
+
+// LockedBuiltinSkillNames returns a cloned set of built-in skill IDs that cannot be overwritten.
+func LockedBuiltinSkillNames() map[string]bool {
+	ensureBuiltinLoaded()
+	out := make(map[string]bool, len(lockedBuiltinSkills))
+	for k, v := range lockedBuiltinSkills {
+		out[k] = v
+	}
+	return out
+}
+
+// IsLockedBuiltinSkill reports whether id collides with a built-in system skill.
+func IsLockedBuiltinSkill(id string) bool {
+	ensureBuiltinLoaded()
+	return lockedBuiltinSkills[strings.ToLower(strings.TrimSpace(id))]
+}
+
+// SyncSkillsDirMtime checks .oka/skills on disk and bumps t.SkillRev when external edits occur.
+func SyncSkillsDirMtime(t *store.Tenant) {
+	if t == nil {
+		return
+	}
+	skillsDir := filepath.Join(t.Dir, ".oka", "skills")
+	var maxMtime int64
+	var count int64
+	if info, err := os.Stat(skillsDir); err == nil && info.IsDir() {
+		maxMtime = info.ModTime().UnixNano()
+		if entries, rerr := os.ReadDir(skillsDir); rerr == nil {
+			for _, e := range entries {
+				if !e.IsDir() {
+					continue
+				}
+				count++
+				sub := filepath.Join(skillsDir, e.Name())
+				if si, serr := os.Stat(sub); serr == nil {
+					if ns := si.ModTime().UnixNano(); ns > maxMtime {
+						maxMtime = ns
+					}
+				}
+				for _, fn := range []string{"skill.json", "SKILL.md"} {
+					if fi, ferr := os.Stat(filepath.Join(sub, fn)); ferr == nil {
+						count++
+						if ns := fi.ModTime().UnixNano(); ns > maxMtime {
+							maxMtime = ns
+						}
+					}
+				}
+			}
+		}
+	}
+	sig := maxMtime ^ (count << 40)
+	key := t.WorkspaceID + "\x00" + t.Dir
+	skillsMtimeMu.Lock()
+	prev, seen := skillsMtimeCache[key]
+	if !seen {
+		skillsMtimeCache[key] = sig
+		if sig != 0 {
+			t.SkillRev.Add(1)
+		}
+		skillsMtimeMu.Unlock()
+		return
+	}
+	if prev != sig {
+		skillsMtimeCache[key] = sig
+		skillsMtimeMu.Unlock()
+		t.SkillRev.Add(1)
+		return
+	}
+	skillsMtimeMu.Unlock()
+}
+
+// ListEnabledPromptSkills returns enabled prompt-visible skills in deterministic order.
+func ListEnabledPromptSkills(tenantDir, disabledJSON string) []SkillPromptMeta {
 	ensureBuiltinLoaded()
 	var disabled map[string]bool
 	if strings.TrimSpace(disabledJSON) != "" && disabledJSON != "[]" {
@@ -87,12 +153,12 @@ func RenderEnabledSkillsForPromptFast(tenantDir, disabledJSON string) string {
 			}
 		}
 	}
-	var sb strings.Builder
+	out := make([]SkillPromptMeta, 0, len(builtinPromptSkills))
 	written := make(map[string]bool, len(builtinPromptSkills))
-	var customEntries []promptSkillEntry
+	var customEntries []SkillPromptMeta
 	skillsDir := filepath.Join(tenantDir, ".oka", "skills")
 	if entries, err := os.ReadDir(skillsDir); err == nil && len(entries) > 0 {
-		overrides := make(map[string]promptSkillEntry, len(entries))
+		overrides := make(map[string]SkillPromptMeta, len(entries))
 		for _, e := range entries {
 			if !e.IsDir() || !IsValidSlug(e.Name()) {
 				continue
@@ -105,9 +171,10 @@ func RenderEnabledSkillsForPromptFast(tenantDir, disabledJSON string) string {
 			if json.Unmarshal(raw, &s) != nil || s.ID == "" {
 				continue
 			}
-			overrides[s.ID] = promptSkillEntry{ID: s.ID, Title: s.Title, Description: s.Description}
+			meta := SkillPromptMeta{ID: s.ID, Title: s.Title, Description: s.Description}
+			overrides[s.ID] = meta
 			if !disabled[s.ID] && (s.Source == "workspace" || s.IncludeInPrompt) {
-				customEntries = append(customEntries, overrides[s.ID])
+				customEntries = append(customEntries, meta)
 			}
 		}
 		for _, s := range builtinPromptSkills {
@@ -118,25 +185,36 @@ func RenderEnabledSkillsForPromptFast(tenantDir, disabledJSON string) string {
 				s = ov
 			}
 			written[s.ID] = true
-			fmt.Fprintf(&sb, "- **%s** (`%s`): %s\n", s.Title, s.ID, s.Description)
+			out = append(out, s)
 		}
 		for _, s := range customEntries {
 			if written[s.ID] {
 				continue
 			}
 			written[s.ID] = true
-			fmt.Fprintf(&sb, "- **%s** (`%s`): %s\n", s.Title, s.ID, s.Description)
+			out = append(out, s)
 		}
-	} else {
-		for _, s := range builtinPromptSkills {
-			if disabled[s.ID] {
-				continue
-			}
-			fmt.Fprintf(&sb, "- **%s** (`%s`): %s\n", s.Title, s.ID, s.Description)
-		}
+		return out
 	}
-	if sb.Len() == 0 {
+	for _, s := range builtinPromptSkills {
+		if disabled[s.ID] {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// RenderEnabledSkillsForPromptFast builds the enabled skill catalog without
+// cloning full SKILL.md bodies or hitting SQLite again.
+func RenderEnabledSkillsForPromptFast(tenantDir, disabledJSON string) string {
+	list := ListEnabledPromptSkills(tenantDir, disabledJSON)
+	if len(list) == 0 {
 		return ""
+	}
+	var sb strings.Builder
+	for _, s := range list {
+		fmt.Fprintf(&sb, "- **%s** (`%s`): %s\n", s.Title, s.ID, s.Description)
 	}
 	return "## 已启用技能（按需调用 `read_skill(id)` 阅读完整操作手册）\n" + strings.TrimSpace(sb.String())
 }
@@ -376,6 +454,9 @@ func SaveSkill(t *store.Tenant, req protocol.UpsertSkillRequest) (protocol.Skill
 	name := strings.TrimSpace(req.Name)
 	if !IsValidSlug(name) {
 		return protocol.SkillDetailView{}, fmt.Errorf("skill name must match [a-z0-9._-]")
+	}
+	if IsLockedBuiltinSkill(name) {
+		return protocol.SkillDetailView{}, fmt.Errorf("builtin skill %q is locked and cannot be overwritten", name)
 	}
 	if hits := ScanHardcodedSecrets(req.ManualMarkdown); len(hits) > 0 {
 		return protocol.SkillDetailView{}, fmt.Errorf("refusing hardcoded secret in skill")

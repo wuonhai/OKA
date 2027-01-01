@@ -7,6 +7,7 @@ import type {
   MarketConnectorEntry,
   ModelProviderConfig,
   ModelRoutingConfig,
+  PluginBundleView,
   SandboxPolicy,
   SkillDetailView,
   SkillView,
@@ -54,6 +55,7 @@ export interface SettingsState {
   marketLoading: boolean;
   skills: SkillView[];
   skillDetails: Record<string, SkillDetailView>;
+  plugins: PluginBundleView[];
   vaultSecrets: VaultSecretMeta[];
   sandbox: SandboxPolicy;
   triage: TriagePolicy;
@@ -74,6 +76,7 @@ export const settingsStore = createSimpleStore<SettingsState>({
   marketLoading: false,
   skills: [],
   skillDetails: {},
+  plugins: [],
   vaultSecrets: [],
   sandbox: DEFAULT_SANDBOX,
   triage: DEFAULT_TRIAGE,
@@ -106,6 +109,7 @@ export function resetSettingsState(): void {
     marketLoading: false,
     skills: [],
     skillDetails: {},
+    plugins: [],
     vaultSecrets: [],
     sandbox: DEFAULT_SANDBOX,
     triage: DEFAULT_TRIAGE,

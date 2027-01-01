@@ -692,6 +692,7 @@ type DocumentPreviewPayload struct {
 	Text       *string             `json:"text,omitempty"`
 	PageCount  *uint32             `json:"pageCount,omitempty"`
 	PageURLs   []string            `json:"pageUrls,omitempty"`
+	PdfURL     *string             `json:"pdfUrl,omitempty"`
 	Sheet      *SheetPreviewPage   `json:"sheet,omitempty"`
 	Sheets     []PreviewSheet      `json:"sheets,omitempty"`
 	Pages      []PreviewPage       `json:"pages,omitempty"`
@@ -719,6 +720,11 @@ const (
 	ScheduleCompleted ScheduleStatus = "completed"
 )
 
+type ActiveHours struct {
+	Start string `json:"start"` // "HH:MM"
+	End   string `json:"end"`   // "HH:MM", supports cross-midnight e.g. "22:00" -> "06:00"
+}
+
 type Schedule struct {
 	ID             string         `json:"id"`
 	Title          string         `json:"title"`
@@ -731,6 +737,8 @@ type Schedule struct {
 	NextRunAt      *int64         `json:"nextRunAt,omitempty"`
 	LastRunAt      *int64         `json:"lastRunAt,omitempty"`
 	DeliveryTarget *string        `json:"deliveryTarget,omitempty"`
+	ActiveHours    *ActiveHours   `json:"activeHours,omitempty"`
+	AutoDeliverIM  *bool          `json:"autoDeliverIm,omitempty"`
 	CreatedAt      int64          `json:"createdAt"`
 }
 
@@ -741,15 +749,21 @@ type CreateScheduleRequest struct {
 	Expression     string       `json:"expression"`
 	Timezone       string       `json:"timezone,omitempty"`
 	DeliveryTarget *string      `json:"deliveryTarget,omitempty"`
+	ActiveHours    *ActiveHours `json:"activeHours,omitempty"`
+	AutoDeliverIM  *bool        `json:"autoDeliverIm,omitempty"`
 }
 
 type UpdateScheduleRequest struct {
-	Kind       *ScheduleKind   `json:"kind,omitempty"`
-	Title      *string         `json:"title,omitempty"`
-	Prompt     *string         `json:"prompt,omitempty"`
-	Status     *ScheduleStatus `json:"status,omitempty"`
-	Expression *string         `json:"expression,omitempty"`
-	Timezone   *string         `json:"timezone,omitempty"`
+	Kind             *ScheduleKind   `json:"kind,omitempty"`
+	Title            *string         `json:"title,omitempty"`
+	Prompt           *string         `json:"prompt,omitempty"`
+	Status           *ScheduleStatus `json:"status,omitempty"`
+	Expression       *string         `json:"expression,omitempty"`
+	Timezone         *string         `json:"timezone,omitempty"`
+	ActiveHours      *ActiveHours    `json:"activeHours,omitempty"`
+	ClearActiveHours *bool           `json:"clearActiveHours,omitempty"`
+	AutoDeliverIM    *bool           `json:"autoDeliverIm,omitempty"`
+	DeliveryTarget   *string         `json:"deliveryTarget,omitempty"`
 }
 
 type ScheduleRunRecord struct {
@@ -1205,6 +1219,7 @@ type MarketConnectorEntry struct {
 	Featured       bool                `json:"featured"`
 	Installed      bool                `json:"installed"`
 	Connected      bool                `json:"connected"`
+	ExampleQueries []string            `json:"exampleQueries,omitempty"`
 }
 
 type MarketCatalogResponse struct {
@@ -1263,4 +1278,52 @@ type GovernorEval struct {
 	Verdict   string `json:"verdict"`
 	Reason    string `json:"reason"`
 	CreatedAt int64  `json:"createdAt"`
+}
+
+// ---------- Workspace Live Status & Plugin Bundle V1 ----------
+
+type WorkspaceLiveStatus struct {
+	RunningTasks     []TaskSummary  `json:"runningTasks"`
+	PendingDecisions []DecisionCard `json:"pendingDecisions"`
+	QueuedSchedules  int            `json:"queuedSchedules"`
+	ActiveChannels   []string       `json:"activeChannels"`
+}
+
+type PluginShowcaseMedia struct {
+	Type string `json:"type"` // "image"
+	URL  string `json:"url"`
+	Alt  string `json:"alt,omitempty"`
+}
+
+type PluginShowcaseItem struct {
+	ID    string               `json:"id"`
+	Text  string               `json:"text"`
+	Query string               `json:"query"`
+	Media *PluginShowcaseMedia `json:"media,omitempty"`
+}
+
+type PluginBundleView struct {
+	ID             string               `json:"id"`
+	Name           string               `json:"name"`
+	DisplayName    string               `json:"displayName"`
+	Version        string               `json:"version"`
+	Description    string               `json:"description"`
+	Author         string               `json:"author"`
+	Category       string               `json:"category"`
+	IconURL        string               `json:"iconUrl,omitempty"`
+	Enabled        bool                 `json:"enabled"`
+	Source         string               `json:"source"` // "builtin" | "bundle"
+	ContentDigest  string               `json:"contentDigest,omitempty"`
+	ConnectorIDs   []string             `json:"connectorIds"`
+	SkillIDs       []string             `json:"skillIds"`
+	HostBindings   []string             `json:"hostBindings,omitempty"`
+	ExampleQueries []string             `json:"exampleQueries,omitempty"`
+	Showcases      []PluginShowcaseItem `json:"showcases,omitempty"`
+	InstalledAt    int64                `json:"installedAt"`
+}
+
+type ImportPluginBundleRequest struct {
+	ManifestJSON  string `json:"manifestJson"`
+	MCPJSON       string `json:"mcpJson,omitempty"`
+	SkillMarkdown string `json:"skillMarkdown,omitempty"`
 }

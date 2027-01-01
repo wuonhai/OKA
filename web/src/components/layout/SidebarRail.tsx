@@ -1,17 +1,31 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Avatar } from "../../design/controls.tsx";
 import { GLASS_CLASS } from "../../design/glass.ts";
-import type { IconName } from "../../design/icons.tsx";
+import { Icon, type IconName } from "../../design/icons.tsx";
 import { RailGlyph } from "../../design/RailGlyph.tsx";
 import { cn } from "../../lib/utils.ts";
+import { useStore } from "../../store/createStore.ts";
+import { settingsStore } from "../../store/settingsStore.ts";
 import type { AppRoute } from "../../store/uiStore.ts";
+import { workspaceStore } from "../../store/workspaceStore.ts";
 
 export const NAV_DESTINATIONS: Array<{ id: AppRoute | "search"; label: string; icon: IconName; shortcut?: string }> = [
   { id: "chat", label: "聊天", icon: "chat", shortcut: "Ctrl+J" },
   { id: "search", label: "搜索", icon: "search", shortcut: "Ctrl+K" },
-  { id: "goals", label: "目标", icon: "goal" },
-  { id: "library", label: "资源库", icon: "library" },
+  { id: "plugins", label: "插件", icon: "plug" },
+  { id: "schedules", label: "定时", icon: "calendar" },
+  { id: "channels", label: "远程", icon: "radio" },
+  { id: "library", label: "交付", icon: "library" },
 ];
+
+const GLYPH_ICONS = new Set<IconName>(["chat", "search", "library", "goal", "menu"]);
+
+export function NavGlyph({ icon, size = 21, playKey = 0, active = false, cutout }: { icon: IconName; size?: number; playKey?: number; active?: boolean; cutout?: string }) {
+  if (GLYPH_ICONS.has(icon)) {
+    return <RailGlyph icon={icon} size={size} playKey={playKey} cutout={cutout} />;
+  }
+  return <Icon name={icon} size={size - 1} strokeWidth={active ? 2.1 : 1.75} />;
+}
 
 export function SidebarRail({
   route,
@@ -31,6 +45,12 @@ export function SidebarRail({
   const [playKeys, setPlayKeys] = useState<Record<string, number>>({});
   const [hint, setHint] = useState<{ label: string; shortcut?: string; top: number } | null>(null);
   const prevRouteRef = useRef<AppRoute>(route);
+  const liveChannels = useStore(workspaceStore, (s) => s.liveStatus?.activeChannels ?? null);
+  const connectedChannelsCount = useStore(
+    settingsStore,
+    (s) => s.channels.filter((c) => c.connected || c.status === "online" || c.status === "bound").length,
+  );
+  const hasActiveChannel = liveChannels ? liveChannels.length > 0 : connectedChannelsCount > 0;
 
   const bump = (id: string) => {
     setPlayKeys((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
@@ -88,18 +108,26 @@ export function SidebarRail({
                 onNavigate(d.id);
               }}
               className={cn(
-                "flex size-11 cursor-pointer items-center justify-center rounded-full transition active:scale-95",
+                "relative flex size-11 cursor-pointer items-center justify-center rounded-full transition active:scale-95",
                 active
                   ? "bg-muted text-foreground shadow-xs"
                   : "text-muted-foreground hover:bg-muted/80 hover:text-foreground",
               )}
             >
-              <RailGlyph
+              <NavGlyph
                 icon={d.icon}
                 size={21}
                 playKey={playKeys[d.id] ?? 0}
+                active={active}
                 cutout={active && (d.id === "chat" || d.id === "goals") ? "auto" : undefined}
               />
+              {d.id === "channels" && hasActiveChannel ? (
+                <span
+                  data-testid="rail-channels-dot"
+                  aria-label="已有远程通道在线"
+                  className="absolute right-2 top-2 size-2 rounded-full bg-emerald-500 ring-2 ring-background"
+                />
+              ) : null}
             </button>
           );
         })}

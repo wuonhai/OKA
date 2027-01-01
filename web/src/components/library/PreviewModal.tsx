@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ModalShell, Pill, RoundButton } from "../../design/controls.tsx";
 import { cn, exportCsv, formatBytes, isSafeResourceUrl } from "../../lib/utils.ts";
 import { chatStore } from "../../store/chatStore.ts";
@@ -7,6 +7,8 @@ import { api, downloadArtifact, getConnectionVersion, selectThread } from "../..
 import { showToast, uiStore } from "../../store/uiStore.ts";
 import type { Artifact, DocumentPreviewPayload } from "../../types/index.ts";
 import { MarkdownContent } from "../chat/MarkdownContent.tsx";
+
+const PdfViewer = lazy(() => import("./PdfViewer.tsx"));
 
 const SHEET_PAGE_SIZE = 200;
 
@@ -31,17 +33,33 @@ export function PreviewModal({
   const [mdView, setMdView] = useState<"rendered" | "source">("rendered");
   const [zoomPct, setZoomPct] = useState(100);
 
+  const initialHasPdfUrl = Boolean(data.pdfUrl && isSafeResourceUrl(data.pdfUrl, false));
+  const [pdfMode, setPdfMode] = useState<"visual" | "text">(initialHasPdfUrl ? "visual" : "text");
+  const [pdfNumPages, setPdfNumPages] = useState<number>(data.pages?.length ?? 0);
+  const [pdfCurrentPage, setPdfCurrentPage] = useState(1);
+  const [pdfPageInput, setPdfPageInput] = useState("1");
+  const [pdfJumpRequest, setPdfJumpRequest] = useState<{ page: number; seq: number } | null>(null);
+  const jumpSeqRef = useRef(0);
+
   useEffect(() => {
+    const hasPdf = Boolean(data.pdfUrl && isSafeResourceUrl(data.pdfUrl, false));
     setPreview(data);
     setSheetIdx(data.sheet?.sheetIndex ?? 0);
     setSheetOffset(data.sheet?.offset ?? 0);
     setPageIdx(0);
     setMdView("rendered");
     setZoomPct(100);
+    setPdfMode(hasPdf ? "visual" : "text");
+    setPdfNumPages(data.pages?.length ?? 0);
+    setPdfCurrentPage(1);
+    setPdfPageInput("1");
+    setPdfJumpRequest(null);
   }, [data]);
 
   const fileName = preview.title || artifact.title || "";
   const isDocx = /\.(docx?|doc)$/i.test(fileName);
+  const isPdf = preview.mode === "pdf_pages";
+  const hasSafePdfUrl = Boolean(preview.pdfUrl && isSafeResourceUrl(preview.pdfUrl, false));
   const sheetNamesFromPayload = preview.sheet?.sheetNames ?? preview.sheetNames ?? [];
   const sheets = preview.sheets?.length ? preview.sheets : preview.sheet ? [preview.sheet] : [];
   const activeSheet = preview.sheets?.length ? preview.sheets[sheetIdx] : preview.sheet;
@@ -49,6 +67,65 @@ export function PreviewModal({
   const activePage = pages[pageIdx];
   const mdContent = preview.markdown ?? preview.text;
   const htmlContent = preview.html ?? preview.text;
+  const hasTextFallback = pages.length > 0 || preview.text !== undefined;
+
+  const totalPdfPages = pdfNumPages || pages.length;
+
+  const jumpToPdfPage = useCallback(
+    (target: number) => {
+      if (!totalPdfPages) return;
+      const clamped = Math.max(1, Math.min(totalPdfPages, Math.round(target)));
+      setPdfCurrentPage(clamped);
+      setPdfPageInput(String(clamped));
+      jumpSeqRef.current += 1;
+      setPdfJumpRequest({ page: clamped, seq: jumpSeqRef.current });
+    },
+    [totalPdfPages],
+  );
+
+  const handlePdfPageSync = useCallback((page: number) => {
+    setPdfCurrentPage(page);
+    setPdfPageInput(String(page));
+  }, []);
+
+  const handlePdfNumPages = useCallback((count: number) => {
+    setPdfNumPages(count);
+  }, []);
+
+  // Keyboard page turning for PDF previews when focus is not inside an editable input
+  useEffect(() => {
+    if (!isPdf) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
+        return;
+      }
+      if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        if (pdfMode === "visual" && hasSafePdfUrl) {
+          if (pdfCurrentPage > 1) {
+            e.preventDefault();
+            jumpToPdfPage(pdfCurrentPage - 1);
+          }
+        } else if (pages.length && pageIdx > 0) {
+          e.preventDefault();
+          setPageIdx((p) => Math.max(0, p - 1));
+        }
+      } else if (e.key === "ArrowRight" || e.key === "PageDown") {
+        if (pdfMode === "visual" && hasSafePdfUrl) {
+          if (totalPdfPages && pdfCurrentPage < totalPdfPages) {
+            e.preventDefault();
+            jumpToPdfPage(pdfCurrentPage + 1);
+          }
+        } else if (pages.length && pageIdx < pages.length - 1) {
+          e.preventDefault();
+          setPageIdx((p) => Math.min(pages.length - 1, p + 1));
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isPdf, pdfMode, hasSafePdfUrl, pdfCurrentPage, totalPdfPages, pages.length, pageIdx, jumpToPdfPage]);
 
   const fullCopyText = useMemo(() => {
     if (preview.mode === "sheet_table" && activeSheet) {
@@ -102,18 +179,36 @@ export function PreviewModal({
   const canPaginateSheet = totalRows > SHEET_PAGE_SIZE || sheetOffset > 0;
   const hasPrevRows = sheetOffset > 0;
   const hasNextRows = sheetOffset + loadedRows < totalRows;
-  const zoomSupported = preview.mode === "markdown" || preview.mode === "text" || preview.mode === "image" || preview.mode === "pdf_pages";
+  const zoomSupported =
+    preview.mode === "markdown" ||
+    preview.mode === "text" ||
+    preview.mode === "image" ||
+    preview.mode === "pdf_pages";
+
+  const showPdfVisual = isPdf && pdfMode === "visual" && hasSafePdfUrl;
 
   const content = (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-card">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
-        <div className="min-w-0 flex-1">
+      <div
+        className={cn(
+          "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5 sm:py-3.5",
+          !inline && "md:flex-nowrap",
+        )}
+      >
+        <div className="order-1 min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold text-foreground">{fileName}</h2>
-          <p className="text-xs text-muted-foreground">{artifact.mime} · {formatBytes(artifact.size)}</p>
+          <p className="truncate text-xs text-muted-foreground tabular-nums">
+            {artifact.mime} · {formatBytes(artifact.size)}
+          </p>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <div
+          className={cn(
+            "order-3 flex w-full min-w-0 flex-wrap items-center gap-1.5",
+            !inline && "md:order-2 md:w-auto md:justify-end",
+          )}
+        >
           {zoomSupported ? (
-            <div className="mr-1 flex items-center gap-0.5 rounded-full bg-muted px-1 py-0.5">
+            <div className="mr-0.5 flex items-center gap-0.5 rounded-full bg-muted px-1 py-0.5">
               <RoundButton
                 size={24}
                 glyph={13}
@@ -125,7 +220,7 @@ export function PreviewModal({
               <button
                 type="button"
                 onClick={() => setZoomPct(100)}
-                className="min-w-[38px] cursor-pointer text-center font-mono text-[11px] text-foreground"
+                className="min-w-[38px] cursor-pointer text-center font-mono text-[11px] text-foreground tabular-nums"
               >
                 {zoomPct}%
               </button>
@@ -141,9 +236,16 @@ export function PreviewModal({
           ) : null}
           {viewportWidth >= 980 ? (
             <Pill
+              testId="preview-split-toggle"
               label={splitOpen && inline ? "全屏弹窗" : "分屏对话"}
               icon="sidebar"
-              onClick={() => uiStore.setState((p) => ({ splitOpen: !p.splitOpen }))}
+              onClick={() => {
+                if (splitOpen && inline) {
+                  uiStore.setState({ splitOpen: false });
+                } else {
+                  uiStore.setState({ route: "chat", splitOpen: true });
+                }
+              }}
             />
           ) : null}
           {artifact.threadId ? (
@@ -187,12 +289,129 @@ export function PreviewModal({
             label="快速保存"
             onClick={() => void downloadArtifact(artifact)}
           />
-          <RoundButton testId="preview-close" icon="close" label="关闭预览" onClick={onClose} />
         </div>
+        <RoundButton
+          testId="preview-close"
+          icon="close"
+          label="关闭预览"
+          className="order-2 shrink-0 md:order-3"
+          onClick={onClose}
+        />
       </div>
 
-      <div className="oka-thin-scroll flex min-h-0 flex-1 flex-col overflow-auto p-5">
-        {preview.mode === "markdown" && mdContent !== undefined ? (
+      {isPdf ? (
+        <div
+          data-testid="pdf-toolbar"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/35 px-4 py-2"
+        >
+          <div className="inline-flex rounded-full bg-muted p-0.5 text-xs font-medium">
+            <button
+              type="button"
+              data-testid="pdf-mode-visual"
+              disabled={!hasSafePdfUrl}
+              onClick={() => setPdfMode("visual")}
+              className={cn(
+                "cursor-pointer rounded-full px-3 py-1 transition disabled:cursor-not-allowed disabled:opacity-45",
+                pdfMode === "visual" && hasSafePdfUrl
+                  ? "bg-card text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              原版视图
+            </button>
+            <button
+              type="button"
+              data-testid="pdf-mode-text"
+              onClick={() => setPdfMode("text")}
+              className={cn(
+                "cursor-pointer rounded-full px-3 py-1 transition",
+                pdfMode === "text" || !hasSafePdfUrl
+                  ? "bg-card text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              提取文本
+            </button>
+          </div>
+
+          {showPdfVisual ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Pill
+                label="上一页"
+                disabled={pdfCurrentPage <= 1}
+                onClick={() => jumpToPdfPage(pdfCurrentPage - 1)}
+              />
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const parsed = parseInt(pdfPageInput, 10);
+                  if (Number.isFinite(parsed)) {
+                    jumpToPdfPage(parsed);
+                  } else {
+                    setPdfPageInput(String(pdfCurrentPage));
+                  }
+                }}
+                className="flex items-center gap-1 text-xs text-muted-foreground tabular-nums"
+              >
+                <input
+                  data-testid="pdf-page-input"
+                  aria-label="当前页码"
+                  inputMode="numeric"
+                  value={pdfPageInput}
+                  onChange={(e) => setPdfPageInput(e.target.value)}
+                  onBlur={() => {
+                    const parsed = parseInt(pdfPageInput, 10);
+                    if (Number.isFinite(parsed) && totalPdfPages > 0) {
+                      const clamped = Math.max(1, Math.min(totalPdfPages, parsed));
+                      setPdfPageInput(String(clamped));
+                    } else {
+                      setPdfPageInput(String(pdfCurrentPage));
+                    }
+                  }}
+                  className="h-7 w-12 rounded-lg border border-border bg-background px-1.5 text-center font-mono text-xs text-foreground outline-none focus:border-primary"
+                />
+                <span>/ {totalPdfPages || "-"}</span>
+              </form>
+              <Pill
+                label="下一页"
+                disabled={!totalPdfPages || pdfCurrentPage >= totalPdfPages}
+                onClick={() => jumpToPdfPage(pdfCurrentPage + 1)}
+              />
+              <Pill
+                label="适合宽度"
+                onClick={() => setZoomPct(100)}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div
+        className={cn(
+          "oka-thin-scroll flex min-h-0 flex-1 flex-col overflow-auto",
+          showPdfVisual ? "p-0" : "p-5",
+        )}
+      >
+        {showPdfVisual && preview.pdfUrl ? (
+          <Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center bg-muted/45 text-xs text-muted-foreground">
+                正在初始化 PDF 矢量引擎…
+              </div>
+            }
+          >
+            <PdfViewer
+              pdfUrl={preview.pdfUrl}
+              title={fileName}
+              zoomPct={zoomPct}
+              hasTextFallback={hasTextFallback}
+              jumpRequest={pdfJumpRequest}
+              onNumPages={handlePdfNumPages}
+              onPageChange={handlePdfPageSync}
+              onSwitchToText={() => setPdfMode("text")}
+            />
+          </Suspense>
+        ) : preview.mode === "markdown" && mdContent !== undefined ? (
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2">
               <span className="rounded-full bg-muted px-2.5 py-0.5 text-[11px] text-muted-foreground">
@@ -341,7 +560,9 @@ export function PreviewModal({
           <div className="flex flex-1 flex-col gap-3">
             <div className="flex items-center justify-center gap-3">
               <Pill label="上一页" disabled={pageIdx <= 0} onClick={() => setPageIdx((p) => p - 1)} />
-              <span className="text-xs text-muted-foreground">{pageIdx + 1} / {pages.length}</span>
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {pageIdx + 1} / {pages.length}
+              </span>
               <Pill label="下一页" disabled={pageIdx >= pages.length - 1} onClick={() => setPageIdx((p) => p + 1)} />
             </div>
             {activePage.imageUrl && isSafeResourceUrl(activePage.imageUrl, true) ? (
@@ -382,7 +603,12 @@ export function PreviewModal({
   }
 
   return (
-    <ModalShell testId="preview-modal" label={fileName} onClose={onClose} className="h-[86dvh] max-w-[920px]">
+    <ModalShell
+      testId="preview-modal"
+      label={fileName}
+      onClose={onClose}
+      className={isPdf ? "h-[88dvh] max-w-[1040px]" : "h-[86dvh] max-w-[920px]"}
+    >
       {content}
     </ModalShell>
   );

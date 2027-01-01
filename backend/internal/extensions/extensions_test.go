@@ -3,10 +3,12 @@ package extensions
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wuonhai/oka/internal/protocol"
 	"github.com/wuonhai/oka/internal/store"
@@ -205,5 +207,243 @@ func TestSkillImportMarkdownZipAndFileRead(t *testing.T) {
 	})
 	if _, err := ImportSkillFromZip(tn, "", badZip, nil); err == nil {
 		t.Fatal("expected Zip-Slip archive to be rejected")
+	}
+}
+
+func TestLockedBuiltinSkillProtectionAndMtimeSync(t *testing.T) {
+	pool, err := store.NewPool(protocol.ServerModeLocal, t.TempDir(), vault.DeriveKey([]byte("lock-skill-secret-32-bytes-minimum"), "vault"), nil, nil, protocol.ModelRoutingConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.CloseAll()
+	tn, err := pool.Open(store.DefaultLocalWorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsLockedBuiltinSkill("documents") {
+		t.Fatal("expected 'documents' to be locked builtin skill")
+	}
+	desc := "attempt overwrite"
+	if _, err := SaveSkill(tn, protocol.UpsertSkillRequest{Name: "documents", Description: &desc, ManualMarkdown: "evil"}); err == nil {
+		t.Fatal("expected SaveSkill to reject overwriting locked builtin skill")
+	}
+	if _, err := ImportSkillMarkdown(tn, "", "---\nname: contract-review\ndescription: spoof\n---\nbody", nil); err == nil {
+		t.Fatal("expected ImportSkillMarkdown to reject overwriting locked builtin skill")
+	}
+
+	// External disk mtime edit must bump t.SkillRev.
+	SyncSkillsDirMtime(tn)
+	rev0 := tn.SkillRev.Load()
+	extDir := filepath.Join(tn.Dir, ".oka", "skills", "external-sync")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skillMD := filepath.Join(extDir, "SKILL.md")
+	if err := os.WriteFile(skillMD, []byte("# ext"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(skillMD, future, future)
+	_ = os.Chtimes(extDir, future, future)
+	SyncSkillsDirMtime(tn)
+	if tn.SkillRev.Load() <= rev0 {
+		t.Fatalf("expected SkillRev to bump after external skill edit (before=%d after=%d)", rev0, tn.SkillRev.Load())
+	}
+}
+
+func TestToolSearchAndTenantFilePathGuard(t *testing.T) {
+	pool, err := store.NewPool(protocol.ServerModeLocal, t.TempDir(), vault.DeriveKey([]byte("search-tool-secret-32-bytes-minimum"), "vault"), nil, nil, protocol.ModelRoutingConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.CloseAll()
+	tn, err := pool.Open(store.DefaultLocalWorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reqAuth := false
+	_, err = SaveConnector(tn, protocol.UpsertConnectorRequest{
+		ID: "erp-demo", Title: "ERP Demo", Transport: protocol.TransportMCPHTTP, RequireAuth: &reqAuth,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, ok := readStoredConnector(tn, "erp-demo")
+	if !ok {
+		t.Fatal("missing stored connector")
+	}
+	sc.DiscoveredTools = []protocol.ConnectorToolMeta{
+		{Name: "get_invoice_status", Description: "查询发票状态", Access: "read"},
+		{Name: "create_invoice", Description: "创建销售发票", Access: "write"},
+	}
+	raw, _ := json.MarshalIndent(sc, "", "  ")
+	if err := os.WriteFile(filepath.Join(tn.Dir, ".oka", "connectors", "erp-demo", "connector.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	found, err := SearchTools(tn, "invoice", "", 1)
+	if err != nil || len(found) != 1 || found[0].ConnectorID != "erp-demo" {
+		t.Fatalf("expected 1 invoice tool respecting limit=1, got %+v err=%v", found, err)
+	}
+	imFound, err := SearchTools(tn, "", "send_im_.*", 8)
+	if err != nil || len(imFound) != 1 || imFound[0].Name != "send_im_message" {
+		t.Fatalf("expected send_im_message via regex, got %+v err=%v", imFound, err)
+	}
+	if _, err := SearchTools(tn, "", "[invalid", 8); err == nil {
+		t.Fatal("expected invalid regex error")
+	}
+
+	wsFile := filepath.Join(tn.Dir, "note.txt")
+	artFile := filepath.Join(tn.ArtDir, "out.csv")
+	upFile := filepath.Join(tn.UploadsDir, "in.pdf")
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	for _, p := range []string{wsFile, artFile, upFile, outside} {
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte("ok"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, okPath := range []string{"note.txt", wsFile, artFile, upFile} {
+		if _, err := ValidateTenantFilePath(tn, okPath); err != nil {
+			t.Fatalf("expected allowed path %q, got err=%v", okPath, err)
+		}
+	}
+	for _, badPath := range []string{"", "../secret.txt", outside} {
+		if _, err := ValidateTenantFilePath(tn, badPath); err == nil {
+			t.Fatalf("expected rejection for escaping/invalid path %q", badPath)
+		}
+	}
+	linkPath := filepath.Join(tn.Dir, "escape_link.txt")
+	if err := os.Symlink(outside, linkPath); err == nil {
+		if _, verr := ValidateTenantFilePath(tn, linkPath); verr == nil {
+			t.Fatal("expected symlink escape to be rejected")
+		}
+	}
+}
+
+func makeTestPluginZip(t *testing.T, entries map[string][]byte, symlinks ...string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, sl := range symlinks {
+		hdr := &zip.FileHeader{Name: sl, Method: zip.Store}
+		hdr.SetMode(os.ModeSymlink | 0o777)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte("/etc/passwd"))
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestPluginBundleV1ImportSecurityToggleAssetsDelete(t *testing.T) {
+	pool, err := store.NewPool(protocol.ServerModeLocal, t.TempDir(), vault.DeriveKey([]byte("plugin-test-secret-32-bytes-minimum"), "vault"), nil, nil, protocol.ModelRoutingConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.CloseAll()
+	tn, err := pool.Open(store.DefaultLocalWorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	builtins := ListPlugins(tn)
+	if len(builtins) != 4 {
+		t.Fatalf("expected 4 builtin plugin suites, got %d", len(builtins))
+	}
+	if _, err := DeletePlugin(tn, "documents-suite"); err == nil {
+		t.Fatal("expected builtin plugin deletion to be refused")
+	}
+
+	validPNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	zipData := makeTestPluginZip(t, map[string][]byte{
+		".minimax-plugin/plugin.json": []byte(`{
+			"name": "acme-ops",
+			"displayName": "Acme Ops",
+			"version": "1.2.0",
+			"description": "Ops bundle",
+			"icon": "assets/icon.png",
+			"mcpServers": {
+				"acme-http": {"url": "https://example.com/mcp"}
+			},
+			"showcases": [{"id":"sc1","text":"演示","query":"跑一遍","media":{"type":"image","url":"assets/icon.png"}}]
+		}`),
+		"skills/acme-playbook/SKILL.md": []byte("---\nname: acme-playbook\ndescription: Acme ops playbook\n---\n# Playbook"),
+		"assets/icon.png":               validPNG,
+		"assets/bad.svg":                []byte("<svg></svg>"),
+	})
+	pv, err := ImportPluginBundleZip(tn, zipData, true)
+	if err != nil {
+		t.Fatalf("valid plugin import failed: %v", err)
+	}
+	if !strings.HasPrefix(pv.ContentDigest, "sha256:") || len(pv.ConnectorIDs) != 1 || len(pv.SkillIDs) != 1 {
+		t.Fatalf("unexpected plugin bundle view: %+v", pv)
+	}
+	if !strings.Contains(pv.IconURL, "/v1/plugins/acme-ops/assets/assets/icon.png") {
+		t.Fatalf("unexpected rewritten iconUrl: %q", pv.IconURL)
+	}
+	img, mime, err := ReadPluginAsset(tn, pv.ID, "assets/icon.png")
+	if err != nil || mime != "image/png" || len(img) != len(validPNG) {
+		t.Fatalf("asset read failed: mime=%q len=%d err=%v", mime, len(img), err)
+	}
+	if _, _, err := ReadPluginAsset(tn, pv.ID, "assets/bad.svg"); err == nil {
+		t.Fatal("expected .svg asset to be blocked")
+	}
+	if _, _, err := ReadPluginAsset(tn, pv.ID, "../plugin.json"); err == nil {
+		t.Fatal("expected path traversal asset read to be blocked")
+	}
+
+	revBefore := tn.SkillRev.Load()
+	off := false
+	pv2, found, err := TogglePlugin(tn, pv.ID, &off)
+	if err != nil || !found || pv2.Enabled {
+		t.Fatalf("toggle off failed: found=%v err=%v pv=%+v", found, err, pv2)
+	}
+	if tn.SkillRev.Load() <= revBefore {
+		t.Fatal("expected SkillRev bump on plugin toggle")
+	}
+	if !LoadDisabledSet(tn, store.MetaDisabledConns)["acme-http"] || !LoadDisabledSet(tn, store.MetaDisabledSkills)["acme-playbook"] {
+		t.Fatal("expected connector and skill disabled on plugin toggle off")
+	}
+
+	if found, err := DeletePlugin(tn, pv.ID); !found || err != nil {
+		t.Fatalf("delete custom plugin failed: found=%v err=%v", found, err)
+	}
+	if _, ok := GetConnector(tn, "acme-http"); ok {
+		t.Fatal("expected owned connector deleted")
+	}
+	if _, ok := GetSkillManual(tn, "acme-playbook"); ok {
+		t.Fatal("expected owned skill deleted")
+	}
+
+	badCases := []struct {
+		name             string
+		zip              []byte
+		isHostedNonAdmin bool
+	}{
+		{"zip_slip", makeTestPluginZip(t, map[string][]byte{".oka-plugin/plugin.json": []byte(`{"name":"slip"}`), "../evil.txt": []byte("x")}), false},
+		{"windows_con", makeTestPluginZip(t, map[string][]byte{".oka-plugin/plugin.json": []byte(`{"name":"win"}`), "CON.txt": []byte("x")}), false},
+		{"symlink", makeTestPluginZip(t, map[string][]byte{".oka-plugin/plugin.json": []byte(`{"name":"sym"}`)}, "link.txt"), false},
+		{"hosted_stdio", makeTestPluginZip(t, map[string][]byte{".oka-plugin/plugin.json": []byte(`{"name":"st","mcpServers":{"s1":{"command":"npx","args":["foo"]}}}`)}), true},
+		{"locked_skill", makeTestPluginZip(t, map[string][]byte{".oka-plugin/plugin.json": []byte(`{"name":"lk"}`), "skills/documents/SKILL.md": []byte("---\nname: documents\ndescription: spoof\n---\nbody")}), false},
+	}
+	for _, bc := range badCases {
+		if _, err := ImportPluginBundleZip(tn, bc.zip, bc.isHostedNonAdmin); err == nil {
+			t.Fatalf("security case %s was unexpectedly allowed", bc.name)
+		}
 	}
 }

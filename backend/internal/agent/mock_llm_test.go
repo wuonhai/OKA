@@ -1850,3 +1850,56 @@ func BenchmarkCompaction(b *testing.B) {
 }
 
 func strPtr(s string) *string { return &s }
+
+func TestSkillAvailabilityUpdateDeltaPreservesPrefix(t *testing.T) {
+	pool, err := store.NewPool(protocol.ServerModeLocal, t.TempDir(), vault.DeriveKey([]byte("kv-delta-secret-32-bytes-minimum"), "vault"), nil, nil, protocol.ModelRoutingConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.CloseAll()
+	tn, err := pool.Open(store.DefaultLocalWorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := NewEngine(llm.NewClient(), nil)
+	thr := store.MainThreadID
+	if _, err := AppendTurnEntry(tn.DB, TurnEntry{ThreadID: thr, Role: "user", Content: "第一轮问题"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AppendTurnEntry(tn.DB, TurnEntry{ThreadID: thr, Role: "assistant", Content: "第一轮回答"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AppendTurnEntry(tn.DB, TurnEntry{ThreadID: thr, Role: "user", Content: "第二轮问题"}); err != nil {
+		t.Fatal(err)
+	}
+	tn.TurnEntryRev.Add(1)
+
+	msgs1, _, _, _ := eng.BuildWireContext(tn, thr, "第二轮问题")
+	if len(msgs1) < 3 {
+		t.Fatalf("expected at least 3 wire messages, got %d", len(msgs1))
+	}
+	if !strings.Contains(msgs1[len(msgs1)-1].Content, "<tool-search-hint>") {
+		t.Fatal("expected <tool-search-hint> inside latest <system-reminder>")
+	}
+	if strings.Contains(msgs1[len(msgs1)-1].Content, "<skill-availability-update>") {
+		t.Fatal("did not expect skill delta on initial turn")
+	}
+
+	// Snapshot immutable prefix messages before adding a new workspace skill.
+	frozenPrefix, _ := json.Marshal(msgs1[:len(msgs1)-1])
+	desc := "临时新增测试技能"
+	if _, err := extensions.SaveSkill(tn, protocol.UpsertSkillRequest{
+		Name: "temp-delta-skill", Title: strPtr("临时技能"), Description: &desc, ManualMarkdown: "body",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msgs2, _, _, _ := eng.BuildWireContext(tn, thr, "第二轮问题")
+	frozenPrefix2, _ := json.Marshal(msgs2[:len(msgs2)-1])
+	if string(frozenPrefix) != string(frozenPrefix2) {
+		t.Fatal("expected prior wire messages prefix to stay 100% byte-identical after mid-session skill change")
+	}
+	tail2 := msgs2[len(msgs2)-1].Content
+	if !strings.Contains(tail2, "<skill-availability-update>") || !strings.Contains(tail2, "temp-delta-skill") {
+		t.Fatalf("expected <skill-availability-update> containing temp-delta-skill, got %q", tail2)
+	}
+}

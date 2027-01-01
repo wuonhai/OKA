@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -154,6 +155,89 @@ func BuildSystemReminder(t *store.Tenant, latestUserPrompt, extraCustom string) 
 	return buildSystemReminderFast(t, latestUserPrompt, extraCustom, disabledJSON, memDocCount)
 }
 
+const toolSearchReminderHint = "<tool-search-hint>\n需要调用外部 MCP 连接器工具或向微信/飞书发送主动通知时，请先调用 `tool_search(query=...)` 按需发现工具 schema（含 `list_im_channels`、`send_im_message` 及已启用连接器工具），再通过 `call_connector` 或对应工具名执行。\n</tool-search-hint>"
+
+func renderPromptSkillList(list []extensions.SkillPromptMeta) string {
+	if len(list) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, s := range list {
+		fmt.Fprintf(&sb, "- **%s** (`%s`): %s\n", s.Title, s.ID, s.Description)
+	}
+	return "## 已启用技能（按需调用 `read_skill(id)` 阅读完整操作手册）\n" + strings.TrimSpace(sb.String())
+}
+
+func (e *Engine) resolveSkillReminderSections(t *store.Tenant, threadID, disabledJSON string) (baseline, delta string) {
+	if threadID == "" {
+		threadID = store.MainThreadID
+	}
+	current := extensions.ListEnabledPromptSkills(t.Dir, disabledJSON)
+	curMap := make(map[string]extensions.SkillPromptMeta, len(current))
+	for _, s := range current {
+		curMap[s.ID] = s
+	}
+	key := t.WorkspaceID + ":" + threadID
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.declaredSkills == nil {
+		e.declaredSkills = make(map[string]map[string]extensions.SkillPromptMeta)
+		e.declaredSkillBase = make(map[string]string)
+	}
+	baseMap, hasBase := e.declaredSkills[key]
+	if !hasBase {
+		baseText := renderPromptSkillList(current)
+		e.declaredSkills[key] = curMap
+		e.declaredSkillBase[key] = baseText
+		return baseText, ""
+	}
+	baseText := e.declaredSkillBase[key]
+	var added, removed, changed []string
+	for id, cur := range curMap {
+		prev, ok := baseMap[id]
+		if !ok {
+			added = append(added, id)
+		} else if prev.Title != cur.Title || prev.Description != cur.Description {
+			changed = append(changed, id)
+		}
+	}
+	for id := range baseMap {
+		if _, ok := curMap[id]; !ok {
+			removed = append(removed, id)
+		}
+	}
+	if len(added) == 0 && len(removed) == 0 && len(changed) == 0 {
+		return baseText, ""
+	}
+	sort.Strings(added)
+	sort.Strings(removed)
+	sort.Strings(changed)
+	var sb strings.Builder
+	sb.WriteString("<skill-availability-update>\n")
+	if len(added) > 0 {
+		sb.WriteString("added:\n")
+		for _, id := range added {
+			s := curMap[id]
+			fmt.Fprintf(&sb, "- %q (%s): %s\n", s.ID, s.Title, s.Description)
+		}
+	}
+	if len(changed) > 0 {
+		sb.WriteString("changed:\n")
+		for _, id := range changed {
+			s := curMap[id]
+			fmt.Fprintf(&sb, "- %q (%s): %s\n", s.ID, s.Title, s.Description)
+		}
+	}
+	if len(removed) > 0 {
+		sb.WriteString("removed:\n")
+		for _, id := range removed {
+			fmt.Fprintf(&sb, "- %q\n", id)
+		}
+	}
+	sb.WriteString("</skill-availability-update>")
+	return baseText, sb.String()
+}
+
 func buildSystemReminderFast(t *store.Tenant, latestUserPrompt, extraCustom, disabledJSON string, memDocCount int) string {
 	prof := t.GetProfile()
 	asstName := strings.TrimSpace(prof.AssistantName)
@@ -170,6 +254,8 @@ func buildSystemReminderFast(t *store.Tenant, latestUserPrompt, extraCustom, dis
 		sb.WriteString("\n\n")
 		sb.WriteString(skillCat)
 	}
+	sb.WriteString("\n\n")
+	sb.WriteString(toolSearchReminderHint)
 	if memDocCount > 0 && strings.TrimSpace(latestUserPrompt) != "" {
 		if memHints := memory.FormatReminderSnippets(t.Reader(), latestUserPrompt, 4, 800); memHints != "" {
 			sb.WriteString("\n\n## 相关记忆片段\n")
@@ -183,7 +269,7 @@ func buildSystemReminderFast(t *store.Tenant, latestUserPrompt, extraCustom, dis
 	return "<system-reminder>\n" + sb.String() + "\n</system-reminder>"
 }
 
-func buildBaseReminder(t *store.Tenant, extraCustom, disabledJSON string) string {
+func buildBaseReminderWithSkills(t *store.Tenant, extraCustom, skillCat, skillDelta string) string {
 	prof := t.GetProfile()
 	asstName := strings.TrimSpace(prof.AssistantName)
 	if asstName == "" {
@@ -195,10 +281,16 @@ func buildBaseReminder(t *store.Tenant, extraCustom, disabledJSON string) string
 		fmt.Fprintf(&sb, "当前用户称呼：「%s」。", u)
 	}
 	sb.WriteString("请使用当前称呼自我介绍和回应。")
-	if skillCat := extensions.RenderEnabledSkillsForPromptFast(t.Dir, disabledJSON); skillCat != "" {
+	if skillCat != "" {
 		sb.WriteString("\n\n")
 		sb.WriteString(skillCat)
 	}
+	if skillDelta != "" {
+		sb.WriteString("\n\n")
+		sb.WriteString(skillDelta)
+	}
+	sb.WriteString("\n\n")
+	sb.WriteString(toolSearchReminderHint)
 	if extra := strings.TrimSpace(extraCustom); extra != "" {
 		sb.WriteString("\n\n")
 		sb.WriteString(extra)
@@ -283,6 +375,7 @@ func (e *Engine) BuildWireContext(t *store.Tenant, threadID, latestUserPrompt st
 	if threadID == "" {
 		threadID = store.MainThreadID
 	}
+	extensions.SyncSkillsDirMtime(t)
 	turnRev := t.TurnEntryRev.Load()
 	memRev := t.MemoryRev.Load()
 	skillRev := t.SkillRev.Load()
@@ -347,6 +440,7 @@ func (e *Engine) BuildWireContext(t *store.Tenant, threadID, latestUserPrompt st
 		for _, m := range built {
 			tok += uint64(len(m.Content)/4 + len(m.ReasoningContent)/4 + 4)
 		}
+		skillBase, skillDelta := e.resolveSkillReminderSections(t, threadID, disabledJSON)
 		base = prefixCacheEntry{
 			key:             key,
 			turnRev:         turnRev,
@@ -360,7 +454,7 @@ func (e *Engine) BuildWireContext(t *store.Tenant, threadID, latestUserPrompt st
 			estTokens:       tok,
 			lastUserIdx:     lastUser,
 			memDocCount:     memDocCount,
-			baseReminder:    buildBaseReminder(t, e.SystemPrompt, disabledJSON),
+			baseReminder:    buildBaseReminderWithSkills(t, e.SystemPrompt, skillBase, skillDelta),
 			extraCustomUsed: e.SystemPrompt,
 		}
 		if e.prefixCache != nil {

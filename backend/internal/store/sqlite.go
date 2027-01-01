@@ -113,18 +113,20 @@ CREATE TABLE IF NOT EXISTS uploads (
 	created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS schedules (
-	id              TEXT PRIMARY KEY,
-	title           TEXT NOT NULL,
-	prompt          TEXT NOT NULL,
-	kind            TEXT NOT NULL,
-	expression      TEXT NOT NULL,
-	timezone        TEXT NOT NULL,
-	status          TEXT NOT NULL,
-	completed_at    INTEGER,
-	next_run_at     INTEGER,
-	last_run_at     INTEGER,
-	delivery_target TEXT,
-	created_at      INTEGER NOT NULL
+	id                TEXT PRIMARY KEY,
+	title             TEXT NOT NULL,
+	prompt            TEXT NOT NULL,
+	kind              TEXT NOT NULL,
+	expression        TEXT NOT NULL,
+	timezone          TEXT NOT NULL,
+	status            TEXT NOT NULL,
+	completed_at      INTEGER,
+	next_run_at       INTEGER,
+	last_run_at       INTEGER,
+	delivery_target   TEXT,
+	active_hours_json TEXT,
+	auto_deliver_im   INTEGER NOT NULL DEFAULT 1,
+	created_at        INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_schedules_status_next ON schedules(status, next_run_at);
 CREATE TABLE IF NOT EXISTS schedule_runs (
@@ -337,7 +339,41 @@ func OpenSQLite(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
+	if err := migrateTenantSchema(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
 	return db, nil
+}
+
+func migrateTenantSchema(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(schedules)`)
+	if err != nil {
+		return err
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk) == nil {
+			cols[name] = true
+		}
+	}
+	_ = rows.Close()
+	if !cols["active_hours_json"] {
+		if _, err := db.Exec(`ALTER TABLE schedules ADD COLUMN active_hours_json TEXT`); err != nil {
+			return err
+		}
+	}
+	if !cols["auto_deliver_im"] {
+		if _, err := db.Exec(`ALTER TABLE schedules ADD COLUMN auto_deliver_im INTEGER NOT NULL DEFAULT 1`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // OpenSQLiteReadOnly opens a concurrent WAL reader pool (MaxOpenConns=4, query_only=1).

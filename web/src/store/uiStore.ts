@@ -2,7 +2,7 @@ import { readStorage, removeStorage, writeStorage } from "../lib/storage.ts";
 import { STORAGE_KEYS, type Artifact, type DocumentPreviewPayload, type ModelProviderConfig } from "../types/index.ts";
 import { createSimpleStore } from "./createStore.ts";
 
-export type AppRoute = "chat" | "goals" | "library" | "schedules";
+export type AppRoute = "chat" | "plugins" | "goals" | "schedules" | "channels" | "library";
 export type SettingsSectionId =
   | "appearance"
   | "models"
@@ -37,7 +37,9 @@ export interface UiState {
   sidebarCollapsed: boolean;
   sideChatOpen: boolean;
   splitOpen: boolean;
+  workbenchOpen: boolean;
   drawerOpen: boolean;
+  composerFocusSeq: number;
   searchOpen: boolean;
   settingsOpen: boolean;
   settingsSection: SettingsSectionId;
@@ -68,7 +70,9 @@ export const uiStore = createSimpleStore<UiState>({
   sidebarCollapsed: true,
   sideChatOpen: false,
   splitOpen: false,
+  workbenchOpen: false,
   drawerOpen: false,
+  composerFocusSeq: 0,
   searchOpen: false,
   settingsOpen: false,
   settingsSection: "appearance",
@@ -136,6 +140,7 @@ export function resetUiForAccountSwitch(): void {
     route: "chat",
     sideChatOpen: false,
     splitOpen: false,
+    workbenchOpen: false,
     drawerOpen: false,
     searchOpen: false,
     settingsOpen: false,

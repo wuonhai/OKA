@@ -191,7 +191,7 @@ func (s *Server) handleGetUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid upload path"})
 		return
 	}
-	s.streamFile(w, full, name, mime)
+	s.streamFile(w, r, full, name, mime, r.URL.Query().Get("inline") == "1")
 }
 
 func (s *Server) handleDeleteUpload(w http.ResponseWriter, r *http.Request) {
@@ -324,6 +324,10 @@ func (s *Server) handlePreviewArtifact(w http.ResponseWriter, r *http.Request) {
 	if pv.Mime == "" {
 		pv.Mime = mime
 	}
+	if pv.Mode == protocol.PreviewPdfPages {
+		u := fmt.Sprintf("/v1/artifacts/%s/download?inline=1", id)
+		pv.PdfURL = &u
+	}
 	writeJSON(w, http.StatusOK, pv)
 }
 
@@ -343,7 +347,7 @@ func (s *Server) handleDownloadArtifact(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "file not found"})
 		return
 	}
-	s.streamFile(w, full, title, mime)
+	s.streamFile(w, r, full, title, mime, r.URL.Query().Get("inline") == "1")
 }
 
 func (s *Server) resolveFileTenant(w http.ResponseWriter, r *http.Request, kind, resID string) (*store.Tenant, bool) {
@@ -380,7 +384,19 @@ func (s *Server) artifactFullPath(tn *store.Tenant, rel string) (string, error) 
 	return "", os.ErrNotExist
 }
 
-func (s *Server) streamFile(w http.ResponseWriter, fullPath, filename, mime string) {
+func isSafeInlineMIME(raw string) bool {
+	base := strings.ToLower(strings.TrimSpace(raw))
+	if semi := strings.IndexByte(base, ';'); semi >= 0 {
+		base = strings.TrimSpace(base[:semi])
+	}
+	switch base {
+	case "application/pdf", "image/png", "image/jpeg", "image/webp", "image/gif", "text/plain":
+		return true
+	}
+	return strings.HasPrefix(base, "video/") || strings.HasPrefix(base, "audio/")
+}
+
+func (s *Server) streamFile(w http.ResponseWriter, r *http.Request, fullPath, filename, mime string, inline bool) {
 	f, err := os.Open(fullPath)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "file missing"})
@@ -397,11 +413,11 @@ func (s *Server) streamFile(w http.ResponseWriter, fullPath, filename, mime stri
 	}
 	h := w.Header()
 	h.Set("Content-Type", mime)
-	h.Set("Content-Disposition", docs.ContentDispositionAttachment(filename))
-	h.Set("Content-Length", strconv.FormatInt(st.Size(), 10))
+	if inline && isSafeInlineMIME(mime) {
+		h.Set("Content-Disposition", docs.ContentDispositionInline(filename))
+	} else {
+		h.Set("Content-Disposition", docs.ContentDispositionAttachment(filename))
+	}
 	h.Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	bufPtr := copyBufPool.Get().(*[]byte)
-	_, _ = io.CopyBuffer(w, f, *bufPtr)
-	copyBufPool.Put(bufPtr)
+	http.ServeContent(w, r, filename, st.ModTime(), f)
 }

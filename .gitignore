@@ -9,6 +9,7 @@
 *.dll
 *.pdb
 *.zip
+/web/public/pdfjs/
 
 # Local configs, databases, secrets & runtime state
 *.db
@@ -45,4 +46,3 @@ node_modules/
 # Keep only release/build scripts
 /scripts/*
 !/scripts/build-release.ps1
-!/scripts/localize-web.mjs

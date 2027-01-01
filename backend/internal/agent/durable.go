@@ -72,15 +72,18 @@ type Engine struct {
 	ExtraTools     []llm.ToolSpec
 	RunExtraTool   ToolHandler
 	OnDecisionOpen func(t *store.Tenant, sourceChannel string, d protocol.DecisionCard)
+	OnTurnIdle     func(wsID, threadID string)
 
 	rootCtx     context.Context
 	rootCancel  context.CancelFunc
 	prefixCache *WirePrefixCache
 
-	runSeq        atomic.Uint64
-	mu            sync.Mutex
-	runs          map[string]*activeRun // key: workspaceID:threadID
-	sessionGrants map[string]bool       // key: workspaceID:threadID:scope
+	runSeq            atomic.Uint64
+	mu                sync.Mutex
+	runs              map[string]*activeRun                         // key: workspaceID:threadID
+	sessionGrants     map[string]bool                               // key: workspaceID:threadID:scope
+	declaredSkills    map[string]map[string]extensions.SkillPromptMeta // key: workspaceID:threadID
+	declaredSkillBase map[string]string                             // key: workspaceID:threadID
 
 	taskWaitMu sync.Mutex
 	taskWait   map[string]chan struct{} // taskID -> closed on completion
@@ -94,16 +97,41 @@ type Engine struct {
 func NewEngine(llmClient *llm.Client, accs auth.AccountStore) *Engine {
 	rctx, rcancel := context.WithCancel(context.Background())
 	return &Engine{
-		LLM:           llmClient,
-		Accounts:      accs,
-		rootCtx:       rctx,
-		rootCancel:    rcancel,
-		prefixCache:   NewWirePrefixCache(DefaultPrefixCacheCap),
-		runs:          make(map[string]*activeRun),
-		sessionGrants: make(map[string]bool),
-		taskWait:      make(map[string]chan struct{}),
-		decWait:       make(map[string]*pendingDecision),
+		LLM:               llmClient,
+		Accounts:          accs,
+		rootCtx:           rctx,
+		rootCancel:        rcancel,
+		prefixCache:       NewWirePrefixCache(DefaultPrefixCacheCap),
+		runs:              make(map[string]*activeRun),
+		sessionGrants:     make(map[string]bool),
+		declaredSkills:    make(map[string]map[string]extensions.SkillPromptMeta),
+		declaredSkillBase: make(map[string]string),
+		taskWait:          make(map[string]chan struct{}),
+		decWait:           make(map[string]*pendingDecision),
 	}
+}
+
+// IsThreadBusy reports whether a turn is currently running or queued on (wsID, threadID).
+func (e *Engine) IsThreadBusy(wsID, threadID string) bool {
+	if threadID == "" {
+		threadID = store.MainThreadID
+	}
+	e.mu.Lock()
+	busy := e.runs[wsID+":"+threadID] != nil
+	e.mu.Unlock()
+	return busy
+}
+
+// ResetDeclaredSkills clears the thread's frozen skill baseline so the next turn re-snapshots.
+func (e *Engine) ResetDeclaredSkills(wsID, threadID string) {
+	if threadID == "" {
+		threadID = store.MainThreadID
+	}
+	key := wsID + ":" + threadID
+	e.mu.Lock()
+	delete(e.declaredSkills, key)
+	delete(e.declaredSkillBase, key)
+	e.mu.Unlock()
 }
 
 func (e *Engine) hasSessionGrant(wsID, threadID, scope string) bool {
@@ -133,6 +161,8 @@ func (e *Engine) ClearSessionGrants(wsID, threadID string) {
 			delete(e.sessionGrants, k)
 		}
 	}
+	delete(e.declaredSkills, wsID+":"+threadID)
+	delete(e.declaredSkillBase, wsID+":"+threadID)
 	e.mu.Unlock()
 }
 
@@ -548,10 +578,14 @@ func (e *Engine) SendUserMessage(
 			if cur := e.runs[key]; cur != nil && cur.id == myID {
 				delete(e.runs, key)
 			}
+			onIdle := e.OnTurnIdle
 			e.mu.Unlock()
 			close(myRun.done)
 			e.notifyTaskDone(taskID)
 			cancel()
+			if onIdle != nil {
+				go onIdle(t.WorkspaceID, threadID)
+			}
 		}()
 		// Serialize overlapping turns on same (workspaceID, threadID)
 		if prev != nil {
@@ -759,6 +793,7 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 			const ctxWindow uint64 = 128_000
 			if estTokens*100 >= ctxWindow*uint64(cfg.AutoCompactPercent) {
 				if n, _ := CompactThreadWithOptions(t, threadID, false, e.prefixCache); n > 0 {
+					e.ResetDeclaredSkills(t.WorkspaceID, threadID)
 					history, _, _, _ = e.BuildWireContext(t, threadID, prompt)
 				}
 			}
@@ -821,6 +856,7 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 			if !overflowRetried && isContextOverflowErr(err) {
 				overflowRetried = true
 				_, _ = CompactThreadWithOptions(t, threadID, true, e.prefixCache)
+				e.ResetDeclaredSkills(t.WorkspaceID, threadID)
 				step--
 				continue
 			}

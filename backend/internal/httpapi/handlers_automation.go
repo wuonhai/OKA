@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -17,7 +19,7 @@ func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := tn.DB.Query(`SELECT id, title, prompt, kind, expression, timezone, status, completed_at, next_run_at, last_run_at, delivery_target, created_at FROM schedules ORDER BY created_at DESC`)
+	rows, err := tn.DB.Query(`SELECT id, title, prompt, kind, expression, timezone, status, completed_at, next_run_at, last_run_at, delivery_target, active_hours_json, COALESCE(auto_deliver_im, 1), created_at FROM schedules ORDER BY created_at DESC`)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -27,9 +29,19 @@ func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var sc protocol.Schedule
 		var k, st string
-		if rows.Scan(&sc.ID, &sc.Title, &sc.Prompt, &k, &sc.Expression, &sc.Timezone, &st, &sc.CompletedAt, &sc.NextRunAt, &sc.LastRunAt, &sc.DeliveryTarget, &sc.CreatedAt) == nil {
+		var ahJSON sql.NullString
+		var autoIM int
+		if rows.Scan(&sc.ID, &sc.Title, &sc.Prompt, &k, &sc.Expression, &sc.Timezone, &st, &sc.CompletedAt, &sc.NextRunAt, &sc.LastRunAt, &sc.DeliveryTarget, &ahJSON, &autoIM, &sc.CreatedAt) == nil {
 			sc.Kind = protocol.ScheduleKind(k)
 			sc.Status = protocol.ScheduleStatus(st)
+			if ahJSON.Valid && strings.TrimSpace(ahJSON.String) != "" {
+				var ah protocol.ActiveHours
+				if json.Unmarshal([]byte(ahJSON.String), &ah) == nil && ah.Start != "" && ah.End != "" {
+					sc.ActiveHours = &ah
+				}
+			}
+			b := autoIM != 0
+			sc.AutoDeliverIM = &b
 			out = append(out, sc)
 		}
 	}
@@ -50,6 +62,24 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	if tz == "" {
 		tz = "Asia/Shanghai"
 	}
+	var ahJSON *string
+	if req.ActiveHours != nil {
+		if err := automation.ValidateActiveHours(req.ActiveHours); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		b, _ := json.Marshal(req.ActiveHours)
+		sv := string(b)
+		ahJSON = &sv
+	}
+	autoDeliver := true
+	if req.AutoDeliverIM != nil {
+		autoDeliver = *req.AutoDeliverIM
+	}
+	autoIMInt := 0
+	if autoDeliver {
+		autoIMInt = 1
+	}
 	now := store.NowMs()
 	nxt, err := automation.ComputeNextRunAt(req.Kind, req.Expression, tz, now)
 	if err != nil {
@@ -59,12 +89,13 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	sc := protocol.Schedule{
 		ID: shortID("sch"), Title: req.Title, Prompt: req.Prompt, Kind: req.Kind,
 		Expression: req.Expression, Timezone: tz, Status: protocol.ScheduleActive,
-		NextRunAt: nxt, DeliveryTarget: req.DeliveryTarget, CreatedAt: now,
+		NextRunAt: nxt, DeliveryTarget: req.DeliveryTarget, ActiveHours: req.ActiveHours,
+		AutoDeliverIM: &autoDeliver, CreatedAt: now,
 	}
 	_, err = tn.DB.Exec(
-		`INSERT INTO schedules (id, title, prompt, kind, expression, timezone, status, next_run_at, delivery_target, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
-		sc.ID, sc.Title, sc.Prompt, string(sc.Kind), sc.Expression, sc.Timezone, sc.NextRunAt, sc.DeliveryTarget, sc.CreatedAt,
+		`INSERT INTO schedules (id, title, prompt, kind, expression, timezone, status, next_run_at, delivery_target, active_hours_json, auto_deliver_im, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`,
+		sc.ID, sc.Title, sc.Prompt, string(sc.Kind), sc.Expression, sc.Timezone, sc.NextRunAt, sc.DeliveryTarget, ahJSON, autoIMInt, sc.CreatedAt,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -88,13 +119,23 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	var sc protocol.Schedule
 	var k, st string
-	if err := tn.DB.QueryRow(`SELECT id, title, prompt, kind, expression, timezone, status, completed_at, next_run_at, last_run_at, delivery_target, created_at FROM schedules WHERE id = ?`, id).
-		Scan(&sc.ID, &sc.Title, &sc.Prompt, &k, &sc.Expression, &sc.Timezone, &st, &sc.CompletedAt, &sc.NextRunAt, &sc.LastRunAt, &sc.DeliveryTarget, &sc.CreatedAt); err != nil {
+	var ahJSON sql.NullString
+	var autoIM int
+	if err := tn.DB.QueryRow(`SELECT id, title, prompt, kind, expression, timezone, status, completed_at, next_run_at, last_run_at, delivery_target, active_hours_json, COALESCE(auto_deliver_im, 1), created_at FROM schedules WHERE id = ?`, id).
+		Scan(&sc.ID, &sc.Title, &sc.Prompt, &k, &sc.Expression, &sc.Timezone, &st, &sc.CompletedAt, &sc.NextRunAt, &sc.LastRunAt, &sc.DeliveryTarget, &ahJSON, &autoIM, &sc.CreatedAt); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "schedule not found"})
 		return
 	}
 	sc.Kind = protocol.ScheduleKind(k)
 	sc.Status = protocol.ScheduleStatus(st)
+	if ahJSON.Valid && strings.TrimSpace(ahJSON.String) != "" {
+		var ah protocol.ActiveHours
+		if json.Unmarshal([]byte(ahJSON.String), &ah) == nil && ah.Start != "" && ah.End != "" {
+			sc.ActiveHours = &ah
+		}
+	}
+	autoDeliver := autoIM != 0
+	sc.AutoDeliverIM = &autoDeliver
 	if req.Title != nil {
 		sc.Title = *req.Title
 	}
@@ -110,16 +151,50 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	if req.Timezone != nil && strings.TrimSpace(*req.Timezone) != "" {
 		sc.Timezone = strings.TrimSpace(*req.Timezone)
 	}
+	if req.DeliveryTarget != nil {
+		dt := strings.TrimSpace(*req.DeliveryTarget)
+		if dt == "" {
+			sc.DeliveryTarget = nil
+		} else {
+			sc.DeliveryTarget = &dt
+		}
+	}
+	if req.ClearActiveHours != nil && *req.ClearActiveHours {
+		sc.ActiveHours = nil
+	} else if req.ActiveHours != nil {
+		if err := automation.ValidateActiveHours(req.ActiveHours); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		sc.ActiveHours = req.ActiveHours
+	}
+	if req.AutoDeliverIM != nil {
+		autoDeliver = *req.AutoDeliverIM
+		sc.AutoDeliverIM = &autoDeliver
+	}
 	if req.Status != nil {
 		sc.Status = *req.Status
+	}
+	if sc.Status == protocol.SchedulePaused && s.BusyQueue != nil {
+		s.BusyQueue.Remove(tn.WorkspaceID, id)
 	}
 	if sc.Status == protocol.ScheduleActive {
 		if nxt, err := automation.ComputeNextRunAt(sc.Kind, sc.Expression, sc.Timezone, store.NowMs()); err == nil {
 			sc.NextRunAt = nxt
 		}
 	}
-	_, _ = tn.DB.Exec(`UPDATE schedules SET title=?, prompt=?, kind=?, expression=?, timezone=?, status=?, next_run_at=? WHERE id=?`,
-		sc.Title, sc.Prompt, string(sc.Kind), sc.Expression, sc.Timezone, string(sc.Status), sc.NextRunAt, id)
+	var saveAH *string
+	if sc.ActiveHours != nil {
+		b, _ := json.Marshal(sc.ActiveHours)
+		sv := string(b)
+		saveAH = &sv
+	}
+	saveAutoIM := 0
+	if sc.AutoDeliverIM == nil || *sc.AutoDeliverIM {
+		saveAutoIM = 1
+	}
+	_, _ = tn.DB.Exec(`UPDATE schedules SET title=?, prompt=?, kind=?, expression=?, timezone=?, status=?, next_run_at=?, delivery_target=?, active_hours_json=?, auto_deliver_im=? WHERE id=?`,
+		sc.Title, sc.Prompt, string(sc.Kind), sc.Expression, sc.Timezone, string(sc.Status), sc.NextRunAt, sc.DeliveryTarget, saveAH, saveAutoIM, id)
 	s.Pool.RefreshTenantScheduleWakeup(tn)
 	_, _ = tn.Ring.PublishDurable(tn.DB, "schedule.changed", map[string]any{"schedule_id": id, "action": "updated"})
 	writeJSON(w, http.StatusOK, sc)
@@ -131,6 +206,9 @@ func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	if s.BusyQueue != nil {
+		s.BusyQueue.Remove(tn.WorkspaceID, id)
+	}
 	_, _ = tn.DB.Exec(`DELETE FROM schedules WHERE id = ?`, id)
 	s.Pool.RefreshTenantScheduleWakeup(tn)
 	_, _ = tn.Ring.PublishDurable(tn.DB, "schedule.changed", map[string]any{"schedule_id": id, "action": "deleted"})

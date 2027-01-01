@@ -17,11 +17,13 @@ import type {
   ConnectorTestResult,
   ConnectorView,
   CreateAccountRequest,
+  CreateScheduleRequest,
   DiscoverModelsRequest,
   DiscoverModelsResult,
   DocumentPreviewPayload,
   ImportMCPRequest,
   ImportMCPResponse,
+  ImportPluginBundleRequest,
   ImportProvidersRequest,
   ImportProvidersResponse,
   ImportSkillRequest,
@@ -37,6 +39,7 @@ import type {
   ModelRoutingConfig,
   ParseMCPRequest,
   ParseMCPResponse,
+  PluginBundleView,
   PromoteMode,
   ProviderTestResult,
   ReactionUpdateResponse,
@@ -58,6 +61,7 @@ import type {
   UpdateAccountRequest,
   UpdateChannelConfigRequest,
   UpdateProfileRequest,
+  UpdateScheduleRequest,
   UpsertConnectorRequest,
   UpsertProviderRequest,
   UpsertSkillRequest,
@@ -66,6 +70,7 @@ import type {
   WatcherDryRunResult,
   WatcherHistoryEntry,
   WatcherItem,
+  WorkspaceLiveStatus,
   WorkspaceSnapshot,
 } from "../types/index.ts";
 import { apiRequest, type HttpContext } from "./http.ts";
@@ -159,9 +164,12 @@ export function createEndpoints(ctx: HttpContext) {
     },
 
     // Automation
+    workspaceStatus: () => apiRequest<WorkspaceLiveStatus>(ctx, "/v1/workspace/status"),
     listSchedules: () => apiRequest<Schedule[]>(ctx, "/v1/schedules"),
-    createSchedule: (req: Partial<Schedule>) => apiRequest<Schedule>(ctx, "/v1/schedules", { method: "POST", body: JSON.stringify(req) }),
-    updateSchedule: (id: string, req: Partial<Schedule>) => apiRequest<Schedule>(ctx, `/v1/schedules/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(req) }),
+    createSchedule: (req: Partial<CreateScheduleRequest & Schedule>) =>
+      apiRequest<Schedule>(ctx, "/v1/schedules", { method: "POST", body: JSON.stringify(req) }),
+    updateSchedule: (id: string, req: Partial<UpdateScheduleRequest & Schedule>) =>
+      apiRequest<Schedule>(ctx, `/v1/schedules/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(req) }),
     deleteSchedule: (id: string) => apiRequest<{ ok: boolean }>(ctx, `/v1/schedules/${encodeURIComponent(id)}`, { method: "DELETE" }),
     listScheduleRuns: (id: string) => apiRequest<ScheduleRun[]>(ctx, `/v1/schedules/${encodeURIComponent(id)}/runs`),
     listTodos: () => apiRequest<TodoItem[]>(ctx, "/v1/todos"),
@@ -248,6 +256,15 @@ export function createEndpoints(ctx: HttpContext) {
     deleteSkill: (id: string) => apiRequest<{ ok: boolean }>(ctx, `/v1/skills/${encodeURIComponent(id)}`, { method: "DELETE" }),
     toggleSkill: (id: string) =>
       apiRequest<SkillView | (Partial<SkillView> & { id: string; enabled: boolean })>(ctx, `/v1/skills/${encodeURIComponent(id)}/toggle`, { method: "POST" }),
+    listPlugins: () => apiRequest<PluginBundleView[]>(ctx, "/v1/plugins"),
+    getPlugin: (id: string) => apiRequest<PluginBundleView>(ctx, `/v1/plugins/${encodeURIComponent(id)}`),
+    importPlugin: (req: ImportPluginBundleRequest | FormData) =>
+      req instanceof FormData
+        ? apiRequest<PluginBundleView>(ctx, "/v1/plugins/import", { method: "POST", body: req })
+        : apiRequest<PluginBundleView>(ctx, "/v1/plugins/import", { method: "POST", body: JSON.stringify(req) }),
+    togglePlugin: (id: string) =>
+      apiRequest<PluginBundleView | (Partial<PluginBundleView> & { id: string; enabled: boolean })>(ctx, `/v1/plugins/${encodeURIComponent(id)}/toggle`, { method: "POST" }),
+    deletePlugin: (id: string) => apiRequest<{ ok: boolean }>(ctx, `/v1/plugins/${encodeURIComponent(id)}`, { method: "DELETE" }),
     listVaultSecrets: () => apiRequest<VaultSecretMeta[]>(ctx, "/v1/vault/secrets"),
     putVaultSecret: (name: string, value: string) =>
       apiRequest<{ ok: boolean }>(ctx, `/v1/vault/secrets/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify({ value }) }),

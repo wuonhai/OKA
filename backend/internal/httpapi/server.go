@@ -60,13 +60,15 @@ type Server struct {
 	Accounts    auth.AccountStore
 	Signer      *auth.TokenSigner
 	Limiter     *auth.LoginRateLimiter
-	LLM         *llm.Client
-	Agent       *agent.Engine
-	Channels                   *channels.Gateway
-	InboundWaitTimeout         time.Duration
-	Static                     string
-	Routes      []string
-	healthBytes                []byte
+	LLM                *llm.Client
+	Agent              *agent.Engine
+	Channels           *channels.Gateway
+	BusyQueue          *automation.BusyQueue
+	InboundWaitTimeout time.Duration
+	Static             string
+	Routes             []string
+	extractTaskReply   func(tn *store.Tenant, thr, tid string) string
+	healthBytes        []byte
 	unauthBootstrapBytes       []byte
 	defaultLocalBootstrapBytes []byte
 	mux                        *http.ServeMux
@@ -94,6 +96,7 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 	}
 	llmClient := llm.NewClient()
 	eng := agent.NewEngine(llmClient, accs)
+	var srvRef *Server
 	eng.ExtraTools = []llm.ToolSpec{
 		{
 			Name:        "call_connector",
@@ -114,15 +117,36 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"action":     map[string]any{"type": "string", "enum": []string{"create", "list", "pause", "resume", "delete"}},
-					"id":         map[string]any{"type": "string"},
-					"title":      map[string]any{"type": "string"},
-					"prompt":     map[string]any{"type": "string"},
-					"kind":       map[string]any{"type": "string", "enum": []string{"once", "daily", "weekdays", "weekly", "monthly", "cron"}},
-					"expression": map[string]any{"type": "string"},
-					"timezone":   map[string]any{"type": "string"},
+					"action":         map[string]any{"type": "string", "enum": []string{"create", "list", "pause", "resume", "delete"}},
+					"id":             map[string]any{"type": "string"},
+					"title":          map[string]any{"type": "string"},
+					"prompt":         map[string]any{"type": "string"},
+					"kind":           map[string]any{"type": "string", "enum": []string{"once", "daily", "weekdays", "weekly", "monthly", "cron"}},
+					"expression":     map[string]any{"type": "string"},
+					"timezone":       map[string]any{"type": "string"},
+					"deliveryTarget": map[string]any{"type": "string"},
+					"autoDeliverIm":  map[string]any{"type": "boolean"},
+					"activeHours": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"start": map[string]any{"type": "string"},
+							"end":   map[string]any{"type": "string"},
+						},
+					},
 				},
 				"required": []string{"action"},
+			},
+		},
+		{
+			Name:        "tool_search",
+			Description: "Search enabled MCP connector tools and on-demand IM notification tools (list_im_channels, send_im_message)",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string"},
+					"regex": map[string]any{"type": "string"},
+					"limit": map[string]any{"type": "integer"},
+				},
 			},
 		},
 		{
@@ -191,9 +215,29 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 				if prompt == "" {
 					prompt = title
 				}
+				var deliveryPtr *string
+				if dt := str("deliveryTarget"); dt != "" {
+					deliveryPtr = &dt
+				}
+				var ahJSON *string
+				if rawAH, ok := args["activeHours"].(map[string]any); ok {
+					start, _ := rawAH["start"].(string)
+					end, _ := rawAH["end"].(string)
+					ah := &protocol.ActiveHours{Start: strings.TrimSpace(start), End: strings.TrimSpace(end)}
+					if err := automation.ValidateActiveHours(ah); err != nil {
+						return "", err
+					}
+					b, _ := json.Marshal(ah)
+					sv := string(b)
+					ahJSON = &sv
+				}
+				autoIM := 1
+				if b, ok := args["autoDeliverIm"].(bool); ok && !b {
+					autoIM = 0
+				}
 				_, err = tn.DB.Exec(
-					`INSERT INTO schedules (id, title, prompt, kind, expression, timezone, status, next_run_at, created_at) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-					id, title, prompt, string(k), str("expression"), tz, nxt, now,
+					`INSERT INTO schedules (id, title, prompt, kind, expression, timezone, status, next_run_at, delivery_target, active_hours_json, auto_deliver_im, created_at) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`,
+					id, title, prompt, string(k), str("expression"), tz, nxt, deliveryPtr, ahJSON, autoIM, now,
 				)
 				if err != nil {
 					return "", err
@@ -207,10 +251,16 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 					st = "active"
 				}
 				_, _ = tn.DB.Exec(`UPDATE schedules SET status=? WHERE id=?`, st, str("id"))
+				if st == "paused" && srvRef != nil && srvRef.BusyQueue != nil {
+					srvRef.BusyQueue.Remove(tn.WorkspaceID, str("id"))
+				}
 				pool.RefreshTenantScheduleWakeup(tn)
 				return "已更新状态为 " + st, nil
 			case "delete":
 				_, _ = tn.DB.Exec(`DELETE FROM schedules WHERE id=?`, str("id"))
+				if srvRef != nil && srvRef.BusyQueue != nil {
+					srvRef.BusyQueue.Remove(tn.WorkspaceID, str("id"))
+				}
 				pool.RefreshTenantScheduleWakeup(tn)
 				return "已删除定时任务 " + str("id"), nil
 			default:
@@ -269,6 +319,39 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 			res := extensions.CallConnector(ctx, tn, str("id"), str("method"), params)
 			b, _ := json.Marshal(res)
 			return string(b), nil
+		case "tool_search":
+			lim := 8
+			if lv, ok := args["limit"].(float64); ok {
+				lim = int(lv)
+			}
+			toolsFound, err := extensions.SearchTools(tn, str("query"), str("regex"), lim)
+			if err != nil {
+				return "", err
+			}
+			b, _ := json.Marshal(toolsFound)
+			return string(b), nil
+		case "list_im_channels":
+			var list []string
+			if srvRef != nil && srvRef.Channels != nil {
+				list = srvRef.Channels.ConnectedProvidersForTenant(tn)
+			} else {
+				list = []string{}
+			}
+			b, _ := json.Marshal(map[string]any{"channels": list})
+			return string(b), nil
+		case "send_im_message":
+			if srvRef == nil || srvRef.Channels == nil {
+				return "", errors.New("IM channel gateway unavailable")
+			}
+			safePath := ""
+			if rawFP := str("filePath"); rawFP != "" {
+				vp, err := extensions.ValidateTenantFilePath(tn, rawFP)
+				if err != nil {
+					return "", err
+				}
+				safePath = vp
+			}
+			return srvRef.Channels.SendToChannel(ctx, tn, str("provider"), str("text"), safePath)
 		default:
 			return "", errors.New("unknown extra tool: " + name)
 		}
@@ -287,7 +370,6 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 		}
 		return res.MessageID, tid, nil
 	}
-	var srvRef *Server
 	formatTableMD := func(b protocol.MessageBlock) string {
 		if len(b.Headers) == 0 && len(b.Rows) == 0 {
 			return ""
@@ -451,16 +533,120 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 		LLM:                        llmClient,
 		Agent:                      eng,
 		Channels:                   chGW,
+		BusyQueue:                  automation.NewBusyQueue(),
 		InboundWaitTimeout:         10 * time.Minute,
 		Static:                     staticDir,
+		extractTaskReply:           extractTaskReply,
 		healthBytes:                healthBytes,
 		unauthBootstrapBytes:       unauthBootstrapBytes,
 		defaultLocalBootstrapBytes: defaultLocalBootstrapBytes,
 		mux:                        http.NewServeMux(),
 	}
 	srvRef = s
+	eng.OnTurnIdle = func(wsID, threadID string) {
+		if srvRef == nil || srvRef.BusyQueue == nil {
+			return
+		}
+		drained := srvRef.BusyQueue.Drain(wsID, threadID)
+		if len(drained) == 0 {
+			return
+		}
+		tn, rel, err := pool.Acquire(wsID)
+		if err != nil {
+			return
+		}
+		defer rel()
+		nowMs := store.NowMs()
+		for _, sc := range drained {
+			tid, mid, derr := srvRef.DispatchScheduledTask(context.Background(), tn, sc)
+			outcome := "ok"
+			summary := "已从繁忙队列补发执行：" + sc.Title
+			var tidPtr, midPtr, ecPtr *string
+			if tid != "" {
+				tidPtr = &tid
+			}
+			if mid != "" {
+				midPtr = &mid
+			}
+			if errors.Is(derr, automation.ErrScheduleQueuedBusy) {
+				outcome = "queued_busy"
+				summary = "对话再次繁忙，已重新排队"
+			} else if derr != nil {
+				outcome = "error"
+				ec := "DISPATCH_ERROR"
+				ecPtr = &ec
+				summary = derr.Error()
+			}
+			_, _ = tn.DB.Exec(
+				`INSERT INTO schedule_runs (id, schedule_id, ran_at, outcome, summary, scheduled_for, task_id, message_id, error_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				shortID("run"), sc.ID, nowMs, outcome, summary, sc.NextRunAt, tidPtr, midPtr, ecPtr,
+			)
+		}
+	}
 	s.registerRoutes()
 	return s
+}
+
+// DispatchScheduledTask routes a due schedule to its target thread, queuing into
+// BusyQueue if the thread is busy, injecting an anti-double-send hint when auto IM
+// delivery is enabled, and pushing the final reply to bound IM channels on completion.
+func (s *Server) DispatchScheduledTask(ctx context.Context, tn *store.Tenant, sc protocol.Schedule) (string, string, error) {
+	threadID := store.MainThreadID
+	if sc.DeliveryTarget != nil {
+		if dt := strings.TrimSpace(*sc.DeliveryTarget); strings.HasPrefix(dt, "thr_") {
+			threadID = dt
+		}
+	}
+	if s.Agent.IsThreadBusy(tn.WorkspaceID, threadID) {
+		if s.BusyQueue != nil {
+			s.BusyQueue.Enqueue(tn.WorkspaceID, threadID, sc)
+		}
+		return "", "", automation.ErrScheduleQueuedBusy
+	}
+	autoDeliver := sc.AutoDeliverIM == nil || *sc.AutoDeliverIM
+	connected := []string{}
+	if s.Channels != nil {
+		connected = s.Channels.ConnectedProvidersForTenant(tn)
+	}
+	prompt := sc.Prompt
+	if autoDeliver && len(connected) > 0 {
+		prompt += "\n\n[系统提示：本定时任务完成后系统将自动把你的最终回复推送至已绑定的 IM 渠道，请勿再重复调用 send_im_message 推送相同内容。]"
+	}
+	resp, err := s.Agent.SendUserMessage(ctx, tn, tn.GetAccountID(), protocol.SendMessageRequest{
+		Text:     prompt,
+		ThreadID: &threadID,
+	}, "schedule")
+	if err != nil {
+		return "", "", err
+	}
+	tid := ""
+	if resp.TaskID != nil {
+		tid = *resp.TaskID
+	}
+	if autoDeliver && len(connected) > 0 && tid != "" && s.Channels != nil {
+		wsID := tn.WorkspaceID
+		title := sc.Title
+		go func() {
+			waitCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			defer cancel()
+			if !s.Agent.WaitTask(waitCtx, tid) {
+				return
+			}
+			lateTenant, rel, aerr := s.Pool.Acquire(wsID)
+			if aerr != nil {
+				return
+			}
+			reply := ""
+			if s.extractTaskReply != nil {
+				reply = s.extractTaskReply(lateTenant, threadID, tid)
+			}
+			rel()
+			if strings.TrimSpace(reply) != "" {
+				s.Channels.PushToBoundChannels(wsID, title, reply)
+			}
+		}()
+	}
+	return tid, resp.MessageID, nil
 }
 
 func (s *Server) handle(pattern string, fn http.HandlerFunc) {
@@ -473,6 +659,7 @@ func (s *Server) registerRoutes() {
 	s.handle("GET /health", s.handleHealth)
 	s.handle("GET /v1/bootstrap", s.handleBootstrap)
 	s.handle("GET /v1/events", s.handleSSEEvents)
+	s.handle("GET /v1/workspace/status", s.handleWorkspaceStatus)
 
 	// Auth & Admin & Profile
 	s.handle("POST /v1/auth/register", s.handleRegister)
@@ -584,6 +771,12 @@ func (s *Server) registerRoutes() {
 	s.handle("GET /v1/skills/{id}/files/{path...}", s.handleReadSkillFile)
 	s.handle("DELETE /v1/skills/{id}", s.handleDeleteSkill)
 	s.handle("POST /v1/skills/{id}/toggle", s.handleToggleSkill)
+	s.handle("GET /v1/plugins", s.handleListPlugins)
+	s.handle("POST /v1/plugins/import", s.handleImportPlugin)
+	s.handle("GET /v1/plugins/{id}", s.handleGetPlugin)
+	s.handle("POST /v1/plugins/{id}/toggle", s.handleTogglePlugin)
+	s.handle("DELETE /v1/plugins/{id}", s.handleDeletePlugin)
+	s.handle("GET /v1/plugins/{id}/assets/{path...}", s.handleReadPluginAsset)
 	s.handle("GET /v1/vault/secrets", s.handleListVault)
 	s.handle("PUT /v1/vault/secrets/{name}", s.handlePutVault)
 	s.handle("DELETE /v1/vault/secrets/{name}", s.handleDeleteVault)
@@ -707,6 +900,8 @@ func (s *Server) Handler() http.Handler {
 				limit = 64 << 10
 			} else if r.URL.Path == "/v1/skills/import" {
 				limit = 12 << 20
+			} else if r.URL.Path == "/v1/plugins/import" {
+				limit = 20 << 20
 			}
 			if r.ContentLength > limit {
 				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "request payload too large", "code": "PAYLOAD_TOO_LARGE"})

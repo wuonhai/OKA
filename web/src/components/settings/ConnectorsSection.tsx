@@ -9,6 +9,7 @@ import {
   deleteConnector,
   installMarketConnector,
   loadMarketConnectors,
+  prefillAndFocusChat,
   refreshConnectors,
   toggleConnector,
   upsertConnector,
@@ -1004,6 +1005,28 @@ export function ConnectorsSection() {
           </div>
           <div className="oka-thin-scroll flex max-h-[65dvh] flex-col gap-3 overflow-y-auto p-5">
             <p className="text-xs text-muted-foreground">{selected.description}</p>
+            {selected.exampleQueries?.length ? (
+              <div className="flex flex-col gap-1.5 rounded-xl bg-muted/60 p-3">
+                <span className="text-[11px] font-semibold text-muted-foreground">试试这样问</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {selected.exampleQueries.map((eq, idx) => (
+                    <button
+                      key={`${selected.id}-eq-${idx}`}
+                      type="button"
+                      data-testid={`market-example-query-${idx}`}
+                      onClick={() => {
+                        setSelected(null);
+                        setMarketOpen(false);
+                        prefillAndFocusChat(eq);
+                      }}
+                      className="cursor-pointer rounded-full border border-border/80 bg-background px-2.5 py-1 text-left text-[11px] text-foreground transition hover:border-primary/50 hover:text-primary"
+                    >
+                      {eq}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
             <ReadWritePolicyPicker
               idPrefix="market-install"
               readPolicy={installReadPolicy}

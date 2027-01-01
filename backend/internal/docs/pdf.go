@@ -39,7 +39,178 @@ var (
 	pdfDCTFilterRe = regexp.MustCompile(`/Filter\s*(?:/DCTDecode|\[\s*/DCTDecode\b)`)
 	pdfStreamTag   = []byte("stream")
 	pdfEndStream   = []byte("endstream")
+	pdfFFFDTokenRe = regexp.MustCompile(`[A-Za-z]*\x{fffd}[A-Za-z]*`)
+
+	pdfLigatureReplacer = strings.NewReplacer(
+		"\uFB00", "ff",
+		"\uFB01", "fi",
+		"\uFB02", "fl",
+		"\uFB03", "ffi",
+		"\uFB04", "ffl",
+		"\uFB05", "st",
+		"\uFB06", "st",
+		"\u00A0", " ",
+	)
 )
+
+type pdfFFFDRule struct {
+	needle string
+	repl   string
+}
+
+// Ordered from most-specific stems to shorter word stems so ligatures collapsed
+// to U+FFFD by gxpdf's single-rune ToUnicode decoding are restored cleanly.
+var pdfFFFDRules = []pdfFFFDRule{
+	// ffl / ffi
+	{"o\ufffdline", "offline"},
+	{"o\ufffdine", "offline"},
+	{"o\ufffdoad", "offload"},
+	{"su\ufffdce", "suffice"},
+	{"su\ufffdc", "suffic"},
+	{"e\ufffdcien", "efficien"},
+	{"o\ufffdce", "office"},
+	{"tra\ufffdc", "traffic"},
+	{"di\ufffdcult", "difficult"},
+	{"su\ufffdx", "suffix"},
+	// ff
+	{"coe\ufffdect", "coeffect"},
+	{"e\ufffdect", "effect"},
+	{"e\ufffdekt", "effekt"},
+	{"e\ufffdort", "effort"},
+	{"a\ufffdect", "affect"},
+	{"a\ufffdord", "afford"},
+	{"di\ufffder", "differ"},
+	{"o\ufffder", "offer"},
+	{"bu\ufffder", "buffer"},
+	{"gi\ufffdord", "gifford"},
+	// fl
+	{"con\ufffduent", "confluent"},
+	{"con\ufffdict", "conflict"},
+	{"con\ufffdct", "conflict"},
+	{"re\ufffdect", "reflect"},
+	{"in\ufffduen", "influen"},
+	{"work\ufffdow", "workflow"},
+	{"over\ufffdow", "overflow"},
+	{"data\ufffdow", "dataflow"},
+	{"ep\ufffd", "epfl"},
+	// fi (stem/substring matches)
+	{"con\ufffdg", "config"},
+	{"con\ufffdn", "confin"},
+	{"con\ufffdrm", "confirm"},
+	{"speci\ufffdc", "specific"},
+	{"signi\ufffdc", "signific"},
+	{"noti\ufffd", "notifi"},
+	{"identi\ufffd", "identifi"},
+	{"modi\ufffd", "modifi"},
+	{"veri\ufffd", "verifi"},
+	{"classi\ufffd", "classifi"},
+	{"simpli\ufffd", "simplifi"},
+	{"quanti\ufffd", "quantifi"},
+	{"satis\ufffd", "satisfi"},
+	{"certi\ufffd", "certifi"},
+	{"uni\ufffd", "unifi"},
+	{"de\ufffdn", "defin"},
+	{"bene\ufffdt", "benefit"},
+	{"bene\ufffdc", "benefic"},
+	{"pro\ufffdle", "profile"},
+	{"pre\ufffdx", "prefix"},
+	{"in\ufffdnite", "infinite"},
+}
+
+// Exact whole-word rules (lowercase) for short fi/fl/ff words where substring
+// replacement could otherwise affect unrelated tokens.
+var pdfFFFDExactWords = map[string]string{
+	"\ufffdber":  "fiber",
+	"\ufffdbers": "fibers",
+	"\ufffdle":   "file",
+	"\ufffdles":  "files",
+	"\ufffdeld":  "field",
+	"\ufffdelds": "fields",
+	"\ufffdnd":   "find",
+	"\ufffdnds":  "finds",
+	"\ufffdrst":  "first",
+	"\ufffdnal":  "final",
+	"\ufffdnally": "finally",
+	"\ufffdgure": "figure",
+	"\ufffdgures": "figures",
+	"\ufffdxed":  "fixed",
+	"\ufffdxes":  "fixes",
+	"\ufffdx":    "fix",
+	"\ufffdxity": "fixity",
+	"\ufffdow":   "flow",
+	"\ufffdows":  "flows",
+	"\ufffdag":   "flag",
+	"\ufffdags":  "flags",
+	"\ufffdat":   "flat",
+	"\ufffdlter": "filter",
+	"\ufffdlters": "filters",
+	"\ufffdnite": "finite",
+	"\ufffdt":    "fit",
+	"\ufffdts":   "fits",
+	"\ufffdne":   "fine",
+	"\ufffdner":  "finer",
+	"\ufffdve":   "five",
+	"\ufffdfth":  "fifth",
+	"\ufffdre":   "fire",
+	"\ufffdight": "flight",
+	"\ufffdrm":   "firm",
+}
+
+func isASCIIUpper(b byte) bool { return b >= 'A' && b <= 'Z' }
+func isASCIILetter(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func applyTokenCase(orig, repaired string) string {
+	letters := 0
+	uppers := 0
+	for i := 0; i < len(orig); i++ {
+		if isASCIILetter(orig[i]) {
+			letters++
+			if isASCIIUpper(orig[i]) {
+				uppers++
+			}
+		}
+	}
+	if letters >= 2 && uppers == letters {
+		return strings.ToUpper(repaired)
+	}
+	if len(orig) > 0 && isASCIIUpper(orig[0]) && len(repaired) > 0 && repaired[0] >= 'a' && repaired[0] <= 'z' {
+		return strings.ToUpper(repaired[:1]) + repaired[1:]
+	}
+	return repaired
+}
+
+func repairFFFDToken(tok string) string {
+	if tok == "\ufffd" {
+		return tok
+	}
+	low := strings.ToLower(tok)
+	if exact, ok := pdfFFFDExactWords[low]; ok {
+		return applyTokenCase(tok, exact)
+	}
+	repaired := low
+	for _, r := range pdfFFFDRules {
+		if strings.Contains(repaired, r.needle) {
+			repaired = strings.ReplaceAll(repaired, r.needle, r.repl)
+		}
+	}
+	if repaired == low {
+		return tok
+	}
+	return applyTokenCase(tok, repaired)
+}
+
+func normalizePDFExtractedText(s string) string {
+	if s == "" {
+		return s
+	}
+	s = pdfLigatureReplacer.Replace(s)
+	if !strings.ContainsRune(s, '\ufffd') {
+		return s
+	}
+	return pdfFFFDTokenRe.ReplaceAllStringFunc(s, repairFFFDToken)
+}
 
 func countNonWhitespace(s string) int {
 	n := 0
@@ -101,7 +272,7 @@ func extractPDFPagesSafe(path string, maxPages int) (res PDFExtractResult, err e
 		if perr != nil {
 			txt = ""
 		}
-		txt = strings.TrimSpace(txt)
+		txt = strings.TrimSpace(normalizePDFExtractedText(txt))
 		if totalBytes+len(txt) > maxPDFOutputBytes {
 			rem := maxPDFOutputBytes - totalBytes
 			if rem > 0 {

@@ -1034,3 +1034,133 @@ func (s *Server) handleSimulateChannelMock(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, res)
 }
+
+// ---------- Plugin Bundle V1 ----------
+
+func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, extensions.ListPlugins(tn))
+}
+
+func (s *Server) handleGetPlugin(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	p, found := extensions.GetPlugin(tn, r.PathValue("id"))
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "plugin not found", "code": "NOT_FOUND"})
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleImportPlugin(w http.ResponseWriter, r *http.Request) {
+	tn, ac, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	isHostedNonAdmin := s.Cfg.Mode == protocol.ServerModeServer && ac.Role == protocol.RoleUser
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(20 << 20); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid multipart upload: " + err.Error(), "code": "INVALID_PLUGIN"})
+			return
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing file field", "code": "INVALID_PLUGIN"})
+			return
+		}
+		defer file.Close()
+		data, err := io.ReadAll(io.LimitReader(file, (20<<20)+1))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "INVALID_PLUGIN"})
+			return
+		}
+		if len(data) > 20<<20 {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "plugin bundle too large", "code": "PAYLOAD_TOO_LARGE"})
+			return
+		}
+		p, ierr := extensions.ImportPluginBundleZip(tn, data, isHostedNonAdmin)
+		if ierr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": ierr.Error(), "code": "INVALID_PLUGIN"})
+			return
+		}
+		writeJSON(w, http.StatusOK, p)
+		return
+	}
+
+	var req protocol.ImportPluginBundleRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON", "code": "INVALID_PLUGIN"})
+		return
+	}
+	p, err := extensions.ImportPluginBundleJSON(tn, req, isHostedNonAdmin)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "INVALID_PLUGIN"})
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleTogglePlugin(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	_ = decodeJSON(r, &req)
+	p, found, err := extensions.TogglePlugin(tn, r.PathValue("id"), req.Enabled)
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "plugin not found", "code": "NOT_FOUND"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleDeletePlugin(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	found, err := extensions.DeletePlugin(tn, r.PathValue("id"))
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "plugin not found", "code": "NOT_FOUND"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "INVALID_PLUGIN"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleReadPluginAsset(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	data, mime, err := extensions.ReadPluginAsset(tn, r.PathValue("id"), r.PathValue("path"))
+	if err != nil {
+		code := http.StatusBadRequest
+		if strings.Contains(err.Error(), "not found") {
+			code = http.StatusNotFound
+		}
+		writeJSON(w, code, map[string]any{"error": err.Error(), "code": "INVALID_PLUGIN_ASSET"})
+		return
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}

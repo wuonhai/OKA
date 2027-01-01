@@ -19,9 +19,35 @@ import {
   updateTodo,
   updateWatcher,
 } from "../../store/index.ts";
+import { settingsStore } from "../../store/settingsStore.ts";
 import { showToast, uiStore } from "../../store/uiStore.ts";
 import { workspaceStore } from "../../store/workspaceStore.ts";
 import type { Schedule, ScheduleKind, TodoItem, WatcherItem } from "../../types/index.ts";
+
+const TIME_SLOT_OPTIONS = Array.from({ length: 48 }, (_, i) => {
+  const hh = String(Math.floor(i / 2)).padStart(2, "0");
+  const mm = i % 2 === 0 ? "00" : "30";
+  const val = `${hh}:${mm}`;
+  return { value: val, label: val };
+});
+
+export function formatScheduleOutcome(outcome?: string): string {
+  if (outcome === "skipped_quiet_hours") return "静默时段跳过";
+  if (outcome === "queued_busy") return "主会话忙，已排队";
+  return outcome || "ok";
+}
+
+function getConnectedImLabels(channels: Array<{ provider?: string; id: string; connected?: boolean; status?: string; boundExternalId?: string }>): string[] {
+  const names = new Set<string>();
+  for (const c of channels) {
+    if (c.connected || c.status === "online" || c.status === "bound" || c.boundExternalId) {
+      const id = (c.provider || c.id).toLowerCase();
+      if (id.includes("wechat") || id.includes("wx")) names.add("微信");
+      else if (id.includes("feishu") || id.includes("lark")) names.add("飞书");
+    }
+  }
+  return Array.from(names);
+}
 
 const WATCHER_SOURCES = [
   { id: "http", label: "HTTP 轮询" },
@@ -34,6 +60,8 @@ const WATCHER_SOURCES = [
 
 export function GoalsView({ initialTab = "goals" }: { initialTab?: "goals" | "schedules" | "watchers" }) {
   const ws = useStore(workspaceStore);
+  const channels = useStore(settingsStore, (s) => s.channels);
+  const connectedImNames = getConnectedImLabels(channels);
   const splitOpen = useStore(uiStore, (s) => s.splitOpen);
   const viewportWidth = useStore(uiStore, (s) => s.viewportWidth);
   const [tab, setTab] = useState<"goals" | "schedules" | "watchers">(initialTab);
@@ -52,6 +80,10 @@ export function GoalsView({ initialTab = "goals" }: { initialTab?: "goals" | "sc
   const [schPrompt, setSchPrompt] = useState("");
   const [schKind, setSchKind] = useState<ScheduleKind>("daily");
   const [schExpr, setSchExpr] = useState("09:00");
+  const [schActiveHoursEnabled, setSchActiveHoursEnabled] = useState(false);
+  const [schStart, setSchStart] = useState("08:00");
+  const [schEnd, setSchEnd] = useState("22:00");
+  const [schAutoDeliverIm, setSchAutoDeliverIm] = useState(true);
   const [expandedSch, setExpandedSch] = useState<string | null>(null);
   const [editingSch, setEditingSch] = useState<Schedule | null>(null);
 
@@ -225,6 +257,8 @@ export function GoalsView({ initialTab = "goals" }: { initialTab?: "goals" | "sc
                   expression: schExpr.trim() || "09:00",
                   timezone: "Asia/Shanghai",
                   status: "active",
+                  activeHours: schActiveHoursEnabled ? { start: schStart, end: schEnd } : undefined,
+                  autoDeliverIm: schAutoDeliverIm,
                 });
                 setSchTitle("");
                 setSchPrompt("");
@@ -261,6 +295,63 @@ export function GoalsView({ initialTab = "goals" }: { initialTab?: "goals" | "sc
                   />
                 </div>
               </div>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl bg-muted/50 px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Switch
+                    label="活跃时段 / 免打扰"
+                    checked={schActiveHoursEnabled}
+                    onChange={setSchActiveHoursEnabled}
+                  />
+                  <span className="font-medium text-foreground">活跃时段 / 免打扰</span>
+                  {schActiveHoursEnabled ? (
+                    <div className="flex items-center gap-1.5">
+                      <GlassSelect
+                        testId="schedule-create-start"
+                        aria-label="活跃开始时间"
+                        value={schStart}
+                        onChange={setSchStart}
+                        options={TIME_SLOT_OPTIONS}
+                        className="min-h-8 w-[84px] bg-background"
+                      />
+                      <span className="text-muted-foreground">至</span>
+                      <GlassSelect
+                        testId="schedule-create-end"
+                        aria-label="活跃结束时间"
+                        value={schEnd}
+                        onChange={setSchEnd}
+                        options={TIME_SLOT_OPTIONS}
+                        className="min-h-8 w-[84px] bg-background"
+                      />
+                    </div>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Switch
+                    label="执行后自动推送 IM"
+                    checked={schAutoDeliverIm}
+                    onChange={setSchAutoDeliverIm}
+                  />
+                  <span className="font-medium text-foreground">执行后自动推送 IM</span>
+                  {connectedImNames.length ? (
+                    <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-300">
+                      已连接：{connectedImNames.join(" / ")}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => uiStore.setState({ route: "channels" })}
+                      className="cursor-pointer text-[11px] text-primary hover:underline"
+                    >
+                      去「远程」绑定微信/飞书
+                    </button>
+                  )}
+                </div>
+              </div>
+              {schActiveHoursEnabled ? (
+                <p className="px-1 text-[11px] text-muted-foreground">
+                  支持跨午夜（例如 22:00 至 06:00），静默时段触发时将自动跳过。
+                </p>
+              ) : null}
               <div className="flex gap-2">
                 <input
                   value={schPrompt}
@@ -282,7 +373,25 @@ export function GoalsView({ initialTab = "goals" }: { initialTab?: "goals" | "sc
                       label={s.status === "active" ? "计划启用中" : "已暂停"}
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold text-foreground">{s.title}</div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-sm font-semibold text-foreground">{s.title}</span>
+                        {s.activeHours ? (
+                          <span
+                            data-testid={`schedule-active-hours-${s.id}`}
+                            className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground tabular-nums"
+                          >
+                            活跃 {s.activeHours.start}-{s.activeHours.end}
+                          </span>
+                        ) : null}
+                        {s.autoDeliverIm !== false ? (
+                          <span
+                            data-testid={`schedule-auto-im-${s.id}`}
+                            className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
+                          >
+                            自动推 IM
+                          </span>
+                        ) : null}
+                      </div>
                       <div className="text-xs text-muted-foreground">{goalSummary(s)} · {s.timezone}</div>
                       <div className="mt-1 truncate text-xs text-foreground/80">{s.prompt}</div>
                     </div>
@@ -313,7 +422,7 @@ export function GoalsView({ initialTab = "goals" }: { initialTab?: "goals" | "sc
                     <div className="animate-panel-in mt-2.5 flex flex-col gap-1 rounded-xl bg-muted/60 p-2.5 text-xs">
                       {(ws.scheduleRuns[s.id] ?? []).map((r) => (
                         <div key={r.id} className="flex justify-between gap-2">
-                          <span>{r.outcome || r.status || "ok"} · {r.summary || "已完成"}</span>
+                          <span>{formatScheduleOutcome(r.outcome || r.status)} · {r.summary || "已完成"}</span>
                           <span className="text-muted-foreground">{formatTime(r.ranAt || r.startedAt || 0)}</span>
                         </div>
                       ))}
@@ -536,12 +645,18 @@ function TodoEditModal({ todo, onClose }: { todo: TodoItem; onClose: () => void 
 }
 
 function ScheduleEditModal({ schedule, onClose }: { schedule: Schedule; onClose: () => void }) {
+  const channels = useStore(settingsStore, (s) => s.channels);
+  const connectedImNames = getConnectedImLabels(channels);
   const [title, setTitle] = useState(schedule.title);
   const [prompt, setPrompt] = useState(schedule.prompt);
   const [kind, setKind] = useState<ScheduleKind>(schedule.kind);
   const [expression, setExpression] = useState(schedule.expression);
+  const [activeHoursEnabled, setActiveHoursEnabled] = useState(Boolean(schedule.activeHours));
+  const [start, setStart] = useState(schedule.activeHours?.start || "08:00");
+  const [end, setEnd] = useState(schedule.activeHours?.end || "22:00");
+  const [autoDeliverIm, setAutoDeliverIm] = useState(schedule.autoDeliverIm !== false);
   return (
-    <ModalShell label="编辑计划" onClose={onClose} className="max-w-[480px]">
+    <ModalShell label="编辑计划" onClose={onClose} className="max-w-[500px]">
       <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
         <h3 className="text-sm font-semibold text-foreground">编辑定时计划</h3>
         <RoundButton icon="close" label="取消" onClick={onClose} />
@@ -565,6 +680,47 @@ function ScheduleEditModal({ schedule, onClose }: { schedule: Schedule; onClose:
           />
           <input value={expression} onChange={(e) => setExpression(e.target.value)} placeholder="09:00" className="h-9 w-28 rounded-xl bg-muted px-3 text-xs outline-none" />
         </div>
+        <div className="flex flex-col gap-2 rounded-xl bg-muted/60 p-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-foreground">活跃时段 / 免打扰</span>
+            <Switch label="活跃时段 / 免打扰" checked={activeHoursEnabled} onChange={setActiveHoursEnabled} />
+          </div>
+          {activeHoursEnabled ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center gap-2">
+                <GlassSelect
+                  testId="schedule-edit-start"
+                  aria-label="活跃开始时间"
+                  value={start}
+                  onChange={setStart}
+                  options={TIME_SLOT_OPTIONS}
+                  className="min-h-8 flex-1 bg-background"
+                />
+                <span className="text-muted-foreground">至</span>
+                <GlassSelect
+                  testId="schedule-edit-end"
+                  aria-label="活跃结束时间"
+                  value={end}
+                  onChange={setEnd}
+                  options={TIME_SLOT_OPTIONS}
+                  className="min-h-8 flex-1 bg-background"
+                />
+              </div>
+              <span className="text-[11px] text-muted-foreground">支持跨午夜，如 22:00 至 06:00；静默时段自动跳过。</span>
+            </div>
+          ) : null}
+          <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
+            <div className="min-w-0">
+              <div className="font-medium text-foreground">执行后自动推送 IM</div>
+              <div className="text-[11px] text-muted-foreground">
+                {connectedImNames.length
+                  ? `已连接：${connectedImNames.join(" / ")}`
+                  : "前往「远程」绑定微信或飞书后生效"}
+              </div>
+            </div>
+            <Switch label="执行后自动推送 IM" checked={autoDeliverIm} onChange={setAutoDeliverIm} />
+          </div>
+        </div>
         <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={4} placeholder="执行指令" className="rounded-xl bg-muted p-3 text-xs outline-none" />
       </div>
       <div className="flex justify-end gap-2 border-t border-border px-5 py-3">
@@ -574,7 +730,18 @@ function ScheduleEditModal({ schedule, onClose }: { schedule: Schedule; onClose:
           label="保存"
           onClick={() => {
             if (!title.trim() || !prompt.trim()) return;
-            void updateSchedule(schedule.id, { title: title.trim(), prompt: prompt.trim(), kind, expression: expression.trim() || "09:00" });
+            void updateSchedule(schedule.id, {
+              title: title.trim(),
+              prompt: prompt.trim(),
+              kind,
+              expression: expression.trim() || "09:00",
+              ...(activeHoursEnabled
+                ? { activeHours: { start, end } }
+                : schedule.activeHours
+                  ? { clearActiveHours: true }
+                  : {}),
+              autoDeliverIm,
+            });
             onClose();
           }}
         />

@@ -9,11 +9,13 @@ import type {
   TodoItem,
   WatcherHistoryEntry,
   WatcherItem,
+  WorkspaceLiveStatus,
   WorkspaceSnapshot,
 } from "../types/index.ts";
 import { createSimpleStore } from "./createStore.ts";
 
 export interface WorkspaceState {
+  liveStatus: WorkspaceLiveStatus | null;
   artifacts: Artifact[];
   pinnedSpaces: string[];
   schedules: Schedule[];
@@ -31,6 +33,7 @@ export interface WorkspaceState {
 }
 
 export const workspaceStore = createSimpleStore<WorkspaceState>({
+  liveStatus: null,
   artifacts: [],
   pinnedSpaces: [],
   schedules: [],
@@ -49,6 +52,7 @@ export const workspaceStore = createSimpleStore<WorkspaceState>({
 
 export function resetWorkspaceState(): void {
   workspaceStore.setState({
+    liveStatus: null,
     artifacts: [],
     pinnedSpaces: [],
     schedules: [],

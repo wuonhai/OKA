@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { GLASS_CLASS } from "../../design/glass.ts";
 import { Icon } from "../../design/icons.tsx";
 import { cn } from "../../lib/utils.ts";
+import { authStore } from "../../store/authStore.ts";
 import {
   chatStore,
   getActiveThreadData,
@@ -9,13 +10,22 @@ import {
   patchDraft,
 } from "../../store/chatStore.ts";
 import { useStore } from "../../store/createStore.ts";
-import { getMergedMessages, promoteInbox } from "../../store/index.ts";
+import { getMergedMessages, prefillAndFocusChat, promoteInbox } from "../../store/index.ts";
+import { settingsStore } from "../../store/settingsStore.ts";
 import { uiStore } from "../../store/uiStore.ts";
 import { workspaceStore } from "../../store/workspaceStore.ts";
 import type { ChatMessage } from "../../types/index.ts";
 import { ChatComposer } from "./ChatComposer.tsx";
 import { DecisionCardView } from "./DecisionCardView.tsx";
 import { MessageItem } from "./MessageItem.tsx";
+import { TaskStatusBar } from "./TaskStatusBar.tsx";
+
+const DEFAULT_STARTERS = [
+  { id: "default-briefing", label: "每日热点简报定时计划", query: "帮我创建一个每天早上 09:00 推送的科技热点简报定时计划" },
+  { id: "default-table", label: "整理并对比文档表格", query: "帮我把上传的文档整理成清晰的对比表格并提炼核心结论" },
+  { id: "default-review", label: "巡检待办与近期交付", query: "帮我汇总当前未完成的待办目标和最近生成的交付物" },
+  { id: "default-plugins", label: "探索已安装插件能力", query: "帮我介绍一下当前已启用的插件包与技能分别能做什么" },
+];
 
 export function ChatView({
   compact,
@@ -30,6 +40,25 @@ export function ChatView({
   const jumpMessageId = useStore(chatStore, (s) => s.jumpMessageId);
   const artifacts = useStore(workspaceStore, (s) => s.artifacts);
   const quotaBanner = useStore(uiStore, (s) => s.quotaBanner);
+  const assistantName = useStore(authStore, (s) => s.bootstrap.profile.assistantName || "OKA");
+  const plugins = useStore(settingsStore, (s) => s.plugins);
+
+  const starterPills = useMemo(() => {
+    const list: Array<{ id: string; label: string; query: string }> = [];
+    for (const p of plugins) {
+      if (!p.enabled || !p.showcases?.length) continue;
+      for (const sc of p.showcases) {
+        if (!sc.query?.trim() || !sc.text?.trim()) continue;
+        list.push({ id: `${p.id}:${sc.id}`, label: sc.text, query: sc.query });
+        if (list.length >= 4) return list;
+      }
+    }
+    for (const d of DEFAULT_STARTERS) {
+      if (list.length >= 4) break;
+      list.push(d);
+    }
+    return list;
+  }, [plugins]);
 
   const messages = useMemo(
     () => getMergedMessages(activeThreadId),
@@ -220,14 +249,44 @@ export function ChatView({
       </div>
 
       {!messages.length && !awaitingReply && !unrenderedPendingDecisions.length ? (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-8">
-          <p className="text-[15px] text-muted-foreground">发送消息，开始新聊天</p>
+        <div
+          data-testid="chat-empty-hero"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 pb-28"
+        >
+          <div className="pointer-events-auto flex w-full max-w-[600px] flex-col items-center gap-4 text-center">
+            <div className="flex flex-col gap-1.5">
+              <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-[28px]">
+                你好，我是 {assistantName}
+              </h1>
+              <p className="text-sm text-muted-foreground">
+                随时处理对话、定时计划、插件任务与交付物
+              </p>
+            </div>
+            <div
+              data-testid="quick-starter-pills"
+              className="flex flex-wrap items-center justify-center gap-2 pt-1"
+            >
+              {starterPills.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => prefillAndFocusChat(item.query)}
+                  className={cn(
+                    "inline-flex min-h-9 cursor-pointer items-center rounded-full px-3.5 py-1.5 text-xs font-medium text-foreground transition hover:opacity-90 active:scale-95",
+                    GLASS_CLASS.quietPill,
+                  )}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       ) : null}
 
       <div
         ref={dockRef}
-        className="safe-bottom pointer-events-none absolute bottom-0 left-0 right-0 z-20 flex flex-col items-center gap-2 px-4 pb-4 pt-2"
+        className="safe-bottom pointer-events-none absolute bottom-0 left-0 right-0 z-20 flex flex-col items-center gap-2 bg-gradient-to-t from-background via-background/85 to-transparent px-4 pb-4 pt-6"
       >
         {scrolledUp ? (
           <button
@@ -290,6 +349,10 @@ export function ChatView({
             </button>
           </div>
         ) : null}
+
+        <div className="pointer-events-auto w-full">
+          <TaskStatusBar />
+        </div>
 
         <div className="pointer-events-auto w-full">
           <ChatComposer onSend={handleComposerSend} />

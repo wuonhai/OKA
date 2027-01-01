@@ -60,6 +60,41 @@ func (s *Server) handleChatSnapshot(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleWorkspaceStatus(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	allTasks, _ := agent.ListTasks(tn)
+	running := []protocol.TaskSummary{}
+	for _, tk := range allTasks {
+		if tk.State == protocol.TaskRunning {
+			running = append(running, tk)
+		}
+	}
+	allDecs, _ := agent.ListDecisions(tn)
+	pending := []protocol.DecisionCard{}
+	for _, d := range allDecs {
+		if d.Status == protocol.DecisionPending {
+			pending = append(pending, d)
+		}
+	}
+	queued := 0
+	if s.BusyQueue != nil {
+		queued = s.BusyQueue.Count(tn.WorkspaceID)
+	}
+	activeCh := []string{}
+	if s.Channels != nil {
+		activeCh = s.Channels.ConnectedProvidersForTenant(tn)
+	}
+	writeJSON(w, http.StatusOK, protocol.WorkspaceLiveStatus{
+		RunningTasks:     running,
+		PendingDecisions: pending,
+		QueuedSchedules:  queued,
+		ActiveChannels:   activeCh,
+	})
+}
+
 func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	tn, ac, ok := s.requireTenant(w, r)
 	if !ok {
@@ -190,6 +225,7 @@ func (s *Server) handleChatCompact(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	s.Agent.ResetDeclaredSkills(tn.WorkspaceID, thr)
 	s.Agent.InvalidatePrefixCache(tn.WorkspaceID, thr)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removedMessages": removed})
 }

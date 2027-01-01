@@ -434,3 +434,38 @@ func TestPPTXSlideExtractionOrderAndSearch(t *testing.T) {
 		t.Fatalf("SearchPPTX failed: %q err=%v", hits, err)
 	}
 }
+
+func TestNormalizePDFExtractedText(t *testing.T) {
+	// Presentation ligatures + NBSP
+	pres := "e\uFB00ect \uFB01le \uFB02ow o\uFB03ce o\uFB04ine \uFB01\u00A0\uFB05\uFB06"
+	gotPres := normalizePDFExtractedText(pres)
+	wantPres := "effect file flow office offline fi stst"
+	if gotPres != wantPres {
+		t.Fatalf("presentation ligatures mismatch:\ngot:  %q\nwant: %q", gotPres, wantPres)
+	}
+
+	// LaTeX U+FFFD ligatures + case preservation + punctuation + non-ASCII/Chinese/math preserved
+	in := "The e\ufffdect and coe\ufffdect, CoE\ufffdects, E\ufffdECT, noti\ufffdes speci\ufffdcation. con\ufffdguration De\ufffdnition 12, \ufffdber.apply, o\ufffdine, o\ufffdline, e\ufffdcient, su\ufffdcient, 中文内容与数学符号(\ufffd𝑘,⊕𝑘)."
+	got := normalizePDFExtractedText(in)
+	for _, want := range []string{
+		"The effect and coeffect,",
+		"Coeffects,",
+		"EFFECT,",
+		"notifies specification.",
+		"configuration",
+		"Definition 12,",
+		"fiber.apply,",
+		"offline, offline,",
+		"efficient, sufficient,",
+		"中文内容与数学符号(\ufffd𝑘,⊕𝑘).",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("normalizePDFExtractedText missing %q in:\n%s", want, got)
+		}
+	}
+	// Normal ASCII words without U+FFFD must not be altered.
+	clean := "The effect file config definition first final reflect conflict."
+	if gotClean := normalizePDFExtractedText(clean); gotClean != clean {
+		t.Fatalf("clean text mutated: got=%q want=%q", gotClean, clean)
+	}
+}

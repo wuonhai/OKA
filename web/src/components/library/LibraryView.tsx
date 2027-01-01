@@ -4,6 +4,7 @@ import { FileTypeIcon, Icon } from "../../design/icons.tsx";
 import { GlassSelect } from "../../design/Select.tsx";
 import { cn, formatBytes, formatTime, isSafeResourceUrl } from "../../lib/utils.ts";
 import { authStore } from "../../store/authStore.ts";
+import { chatStore } from "../../store/chatStore.ts";
 import { useStore } from "../../store/createStore.ts";
 import {
   api,
@@ -12,6 +13,7 @@ import {
   downloadArtifact,
   getConnectionVersion,
   openArtifactPreview,
+  selectThread,
   toggleSpacePin,
 } from "../../store/index.ts";
 import { openMediaViewer, uiStore } from "../../store/uiStore.ts";
@@ -240,6 +242,22 @@ export function LibraryView() {
                       {art.source === "user" ? "用户上传" : "模型生成"}
                     </span>
                     <div className="flex items-center gap-1">
+                      {art.threadId ? (
+                        <button
+                          type="button"
+                          data-testid={`artifact-jump-${art.id}`}
+                          aria-label="定位原对话"
+                          title="定位原对话"
+                          onClick={() => {
+                            selectThread(art.threadId!);
+                            chatStore.setState({ jumpMessageId: art.messageId ?? null });
+                            uiStore.setState({ route: "chat", splitOpen: false });
+                          }}
+                          className="flex size-7 cursor-pointer items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+                        >
+                          <Icon name="chat" size={14} />
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         aria-label={pinned ? "移出空间" : "固定到空间"}

@@ -45,7 +45,7 @@ describe("Go backend <-> Web frontend contract parity", () => {
     }
     expect(missing).toEqual([]);
 
-    // Confirm Kimi-style import contracts exist in both Go and TS
+    // Confirm Kimi-style import contracts + Scheme A/B/C DTOs exist in both Go and TS
     for (const key of [
       "ParsedMCPServer",
       "ParseMCPRequest",
@@ -56,6 +56,12 @@ describe("Go backend <-> Web frontend contract parity", () => {
       "SkillFileContentResponse",
       "ImportProvidersRequest",
       "ImportProvidersResponse",
+      "ActiveHours",
+      "WorkspaceLiveStatus",
+      "PluginShowcaseMedia",
+      "PluginShowcaseItem",
+      "PluginBundleView",
+      "ImportPluginBundleRequest",
     ]) {
       expect(goTypesSrc, `Go missing ${key}`).toContain(key);
       expect(typesSrc, `TS missing ${key}`).toContain(key);
@@ -97,6 +103,16 @@ describe("Go backend <-> Web frontend contract parity", () => {
       "maskedEnvKeys",
       "hasSecret",
       "summary",
+      "activeHours",
+      "clearActiveHours",
+      "autoDeliverIm",
+      "runningTasks",
+      "pendingDecisions",
+      "queuedSchedules",
+      "activeChannels",
+      "exampleQueries",
+      "showcases",
+      "pdfUrl",
     ];
     for (const key of requiredKeys) {
       expect(goTypesSrc, `Go missing ${key}`).toContain(key);

@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -210,6 +212,213 @@ func NewGateway(mockEnabled bool) *Gateway {
 		feishuClients:  make(map[string]*feishuRuntime),
 		feishuBindings: make(map[string]feishuBindEntry),
 		feishuRoutes:   make(map[string]feishuRoute),
+	}
+}
+
+// ConnectedProviders returns sorted deduplicated IM providers with active runtime state for wsID.
+func (g *Gateway) ConnectedProviders(wsID string) []string {
+	seen := map[string]bool{}
+	g.mu.Lock()
+	if _, ok := g.wechatWorkers[wsID]; ok {
+		seen["wechat"] = true
+	}
+	if peer, ok := g.wechatLastPeer[wsID]; ok && peer.ToUserID != "" && peer.BotToken != "" && peer.BaseURL != "" {
+		seen["wechat"] = true
+	}
+	for _, rt := range g.feishuRoutes {
+		if rt.WorkspaceID == wsID {
+			seen["feishu"] = true
+			break
+		}
+	}
+	g.mu.Unlock()
+	out := make([]string, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ConnectedProvidersForTenant unions live runtime state with persisted connected bindings (excluding "web").
+func (g *Gateway) ConnectedProvidersForTenant(t *store.Tenant) []string {
+	if t == nil {
+		return []string{}
+	}
+	seen := map[string]bool{}
+	for _, p := range g.ConnectedProviders(t.WorkspaceID) {
+		seen[p] = true
+	}
+	for p, b := range loadBindings(t) {
+		if p != "web" && b.Connected {
+			seen[p] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// PushToBoundChannels delivers replyText to every active IM binding for wsID,
+// deduplicated by (provider, externalID). Returns the number of deliveries attempted.
+func (g *Gateway) PushToBoundChannels(wsID, title, replyText string) int {
+	replyText = strings.TrimSpace(replyText)
+	if replyText == "" {
+		return 0
+	}
+	msg := replyText
+	if t := strings.TrimSpace(title); t != "" {
+		msg = fmt.Sprintf("【定时任务】%s\n\n%s", t, replyText)
+	}
+	sent := map[string]bool{}
+	delivered := 0
+
+	g.mu.Lock()
+	peer, hasWechat := g.wechatLastPeer[wsID]
+	var feishuTargets []string
+	for openID, rt := range g.feishuRoutes {
+		if rt.WorkspaceID == wsID {
+			feishuTargets = append(feishuTargets, openID)
+		}
+	}
+	var feishuClient *feishuRuntime
+	for _, rt := range g.feishuClients {
+		if rt != nil && rt.client != nil {
+			feishuClient = rt
+			break
+		}
+	}
+	g.mu.Unlock()
+
+	if hasWechat && peer.ToUserID != "" && peer.BotToken != "" && peer.BaseURL != "" {
+		key := "wechat:" + peer.ToUserID
+		if !sent[key] {
+			sent[key] = true
+			g.PushWechatText(wsID, msg)
+			delivered++
+		}
+	}
+
+	sort.Strings(feishuTargets)
+	if len(feishuTargets) > 0 && feishuClient != nil && feishuClient.client != nil {
+		// Prefer workspace's configured Feishu appID:domain when available.
+		client := feishuClient.client
+		if tn, rel, err := g.acquireTenant(wsID); err == nil {
+			rec := loadChannelConfigs(tn)["feishu"]
+			rel()
+			if rec.AppID != "" {
+				domain := rec.Domain
+				if domain != "lark" {
+					domain = "feishu"
+				}
+				g.mu.Lock()
+				if matched, ok := g.feishuClients[rec.AppID+":"+domain]; ok && matched != nil && matched.client != nil {
+					client = matched.client
+				}
+				g.mu.Unlock()
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		for _, openID := range feishuTargets {
+			key := "feishu:" + openID
+			if sent[key] {
+				continue
+			}
+			sent[key] = true
+			g.sendFeishuText(ctx, client, openID, msg)
+			delivered++
+		}
+	}
+	return delivered
+}
+
+// SendToChannel actively sends a message (and optional validated workspace file notice)
+// to the specified IM provider ("wechat" or "feishu", auto-selecting when empty).
+func (g *Gateway) SendToChannel(ctx context.Context, t *store.Tenant, provider, text, filePath string) (string, error) {
+	if t == nil {
+		return "", fmt.Errorf("tenant is required")
+	}
+	payload := strings.TrimSpace(text)
+	if fp := strings.TrimSpace(filePath); fp != "" {
+		notice := "[附件文件: " + filepath.Base(fp) + " (" + fp + ")]"
+		if payload != "" {
+			payload += "\n\n" + notice
+		} else {
+			payload = notice
+		}
+	}
+	if payload == "" {
+		return "", fmt.Errorf("message text or filePath is required")
+	}
+	prov := strings.ToLower(strings.TrimSpace(provider))
+	connected := g.ConnectedProvidersForTenant(t)
+	if prov == "" {
+		if len(connected) == 0 {
+			return "", fmt.Errorf("当前没有已连接的 IM 渠道")
+		}
+		prov = connected[0]
+	}
+	bindings := loadBindings(t)
+	b, hasBind := bindings[prov]
+	switch prov {
+	case "wechat":
+		g.mu.Lock()
+		peer, hasPeer := g.wechatLastPeer[t.WorkspaceID]
+		g.mu.Unlock()
+		if hasPeer && peer.ToUserID != "" && peer.BotToken != "" && peer.BaseURL != "" {
+			g.PushWechatText(t.WorkspaceID, payload)
+			return "已发送至微信渠道", nil
+		}
+		if hasBind && b.Connected && b.Mode == "mock" {
+			return "已发送至微信渠道（模拟模式）", nil
+		}
+		return "", fmt.Errorf("微信渠道尚未建立可推送会话（请先在微信端发送任意一条消息或完成绑定）")
+	case "feishu":
+		g.mu.Lock()
+		var openID string
+		for oid, rt := range g.feishuRoutes {
+			if rt.WorkspaceID == t.WorkspaceID {
+				openID = oid
+				break
+			}
+		}
+		var clientRT *feishuRuntime
+		for _, rt := range g.feishuClients {
+			if rt != nil && rt.client != nil {
+				clientRT = rt
+				break
+			}
+		}
+		g.mu.Unlock()
+		if openID != "" && clientRT != nil && clientRT.client != nil {
+			rec := loadChannelConfigs(t)["feishu"]
+			client := clientRT.client
+			if rec.AppID != "" {
+				domain := rec.Domain
+				if domain != "lark" {
+					domain = "feishu"
+				}
+				g.mu.Lock()
+				if matched, ok := g.feishuClients[rec.AppID+":"+domain]; ok && matched != nil && matched.client != nil {
+					client = matched.client
+				}
+				g.mu.Unlock()
+			}
+			sendCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			g.sendFeishuText(sendCtx, client, openID, payload)
+			return "已发送至飞书渠道", nil
+		}
+		if hasBind && b.Connected && b.Mode == "mock" {
+			return "已发送至飞书渠道（模拟模式）", nil
+		}
+		return "", fmt.Errorf("飞书渠道尚未建立可推送会话（请先完成飞书 /bind 绑定）")
+	default:
+		return "", fmt.Errorf("不支持的 IM 渠道: %s", prov)
 	}
 }
 
