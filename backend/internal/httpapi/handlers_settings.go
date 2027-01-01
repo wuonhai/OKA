@@ -1,0 +1,735 @@
+package httpapi
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/wuonhai/oka/internal/channels"
+	"github.com/wuonhai/oka/internal/extensions"
+	"github.com/wuonhai/oka/internal/market"
+	"github.com/wuonhai/oka/internal/protocol"
+	"github.com/wuonhai/oka/internal/store"
+	"github.com/wuonhai/oka/internal/tools"
+	"github.com/wuonhai/oka/internal/vault"
+)
+
+// ---------- Models & Usage (STRICT RBAC: ALL /v1/models/* locked in Server mode for User/Embed) ----------
+
+func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireModelUnlocked(w, r)
+	if !ok {
+		return
+	}
+	if s.Cfg.Mode == protocol.ServerModeServer {
+		writeJSON(w, http.StatusOK, s.Pool.CurrentServerModels().Providers)
+		return
+	}
+	writeJSON(w, http.StatusOK, tn.SnapshotModelState().Providers)
+}
+
+func (s *Server) handleUpsertProvider(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireModelUnlocked(w, r)
+	if !ok {
+		return
+	}
+	var req protocol.UpsertProviderRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	saved, err := s.Pool.UpsertProvider(tn, req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (s *Server) handleUpsertProviderByID(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireModelUnlocked(w, r)
+	if !ok {
+		return
+	}
+	var req protocol.UpsertProviderRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	req.ID = r.PathValue("id")
+	saved, err := s.Pool.UpsertProvider(tn, req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireModelUnlocked(w, r)
+	if !ok {
+		return
+	}
+	del, err := s.Pool.DeleteProvider(tn, r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if !del {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "provider not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireModelUnlocked(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	ms := tn.SnapshotModelState()
+	if s.Cfg.Mode == protocol.ServerModeServer {
+		ms = s.Pool.CurrentServerModels()
+	}
+	for _, p := range ms.Providers {
+		if p.ID == id {
+			writeJSON(w, http.StatusOK, s.LLM.TestProvider(r.Context(), p, ms.ProviderKeys[id]))
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]any{"error": "provider not found", "code": "NOT_FOUND"})
+}
+
+func sameOrigin(rawA, rawB string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(rawA))
+	ub, errB := url.Parse(strings.TrimSpace(rawB))
+	if errA != nil || errB != nil || ua.Host == "" || ub.Host == "" {
+		return false
+	}
+	normPort := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+		if strings.EqualFold(u.Scheme, "http") {
+			return "80"
+		}
+		return ""
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
+		strings.EqualFold(ua.Hostname(), ub.Hostname()) &&
+		normPort(ua) == normPort(ub)
+}
+
+func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireModelUnlocked(w, r)
+	if !ok {
+		return
+	}
+	var req protocol.DiscoverModelsRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	apiKey := ""
+	if req.APIKey != nil {
+		apiKey = strings.TrimSpace(*req.APIKey)
+	}
+	targetBaseURL := strings.TrimSpace(req.BaseURL)
+	if apiKey == "" && req.ProviderID != nil && strings.TrimSpace(*req.ProviderID) != "" {
+		pid := strings.TrimSpace(*req.ProviderID)
+		ms := tn.SnapshotModelState()
+		if s.Cfg.Mode == protocol.ServerModeServer {
+			ms = s.Pool.CurrentServerModels()
+		}
+		var savedBase string
+		found := false
+		for _, p := range ms.Providers {
+			if p.ID == pid {
+				savedBase = strings.TrimSpace(p.BaseURL)
+				found = true
+				break
+			}
+		}
+		if !found {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "provider not found", "code": "NOT_FOUND"})
+			return
+		}
+		// Never forward a stored Vault API key to an attacker-supplied origin!
+		if targetBaseURL == "" {
+			targetBaseURL = savedBase
+		} else if savedBase == "" || !sameOrigin(targetBaseURL, savedBase) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "refusing to send stored API key to a different origin",
+				"code":  "BASE_URL_MISMATCH",
+			})
+			return
+		}
+		apiKey = ms.ProviderKeys[pid]
+	}
+	writeJSON(w, http.StatusOK, s.LLM.DiscoverModels(r.Context(), req.API, targetBaseURL, apiKey))
+}
+
+func (s *Server) handleGetRouting(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireModelUnlocked(w, r)
+	if !ok {
+		return
+	}
+	if s.Cfg.Mode == protocol.ServerModeServer {
+		writeJSON(w, http.StatusOK, s.Pool.CurrentServerModels().Routing)
+		return
+	}
+	writeJSON(w, http.StatusOK, tn.SnapshotModelState().Routing)
+}
+
+func (s *Server) handlePutRouting(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireModelUnlocked(w, r)
+	if !ok {
+		return
+	}
+	var cfg protocol.ModelRoutingConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	saved, err := s.Pool.UpdateRouting(tn, cfg)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (s *Server) handleGetCompaction(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireModelUnlocked(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, tn.GetCompaction())
+}
+
+func (s *Server) handlePutCompaction(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireModelUnlocked(w, r)
+	if !ok {
+		return
+	}
+	var cfg protocol.CompactionConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	if err := tn.UpdateCompaction(cfg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleUsageReport(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	rep, err := tn.GetUsageReport()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+// ---------- Connectors / Market / Skills / Vault ----------
+
+func (s *Server) handleListConnectors(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, extensions.ListConnectors(tn))
+}
+
+func (s *Server) handleGetConnector(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	c, found := extensions.GetConnector(tn, r.PathValue("id"))
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "connector not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) handleUpsertConnector(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	var req protocol.UpsertConnectorRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	c, err := extensions.SaveConnector(tn, req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "INVALID_CONNECTOR"})
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) handleDeleteConnector(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	del, err := extensions.DeleteConnector(tn, r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if !del {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "connector not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleToggleConnector(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	cur, found := extensions.GetConnector(tn, id)
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "connector not found", "code": "NOT_FOUND"})
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	_ = decodeJSON(r, &req)
+	dis := extensions.LoadDisabledSet(tn, store.MetaDisabledConns)
+	next := !cur.Enabled
+	if req.Enabled != nil {
+		next = *req.Enabled
+	}
+	dis[id] = !next
+	if err := extensions.SaveDisabledSet(tn, store.MetaDisabledConns, dis); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	updated, _ := extensions.GetConnector(tn, id)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleTestConnector(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, extensions.ProbeConnector(r.Context(), tn, r.PathValue("id")))
+}
+
+func (s *Server) handleListMarket(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	feat := q.Get("featured") == "true" || q.Get("featured") == "1"
+	inst := q.Get("installed") == "true" || q.Get("installed") == "1"
+	writeJSON(w, http.StatusOK, market.Catalog(tn, q.Get("q"), q.Get("category"), feat, inst))
+}
+
+func (s *Server) handleGetMarket(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	e, found := market.GetEntry(tn, r.PathValue("id"))
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "market connector not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, e)
+}
+
+func (s *Server) handleInstallMarket(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	var req protocol.MarketInstallRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	res, err := market.Install(tn, req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleUninstallMarket(w http.ResponseWriter, r *http.Request) {
+	s.handleDeleteConnector(w, r)
+}
+
+func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, extensions.ListSkills(tn))
+}
+
+func (s *Server) handleGetSkill(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	dis := extensions.LoadDisabledSet(tn, store.MetaDisabledSkills)
+	for _, sk := range extensions.ListSkillDetails(tn, dis) {
+		if sk.ID == id {
+			writeJSON(w, http.StatusOK, sk)
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]any{"error": "skill not found"})
+}
+
+func (s *Server) handleUpsertSkill(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	var req protocol.UpsertSkillRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	sk, err := extensions.SaveSkill(tn, req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "INVALID_SKILL"})
+		return
+	}
+	writeJSON(w, http.StatusOK, sk)
+}
+
+func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	del, err := extensions.DeleteSkill(tn, r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if !del {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "workspace skill not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleToggleSkill(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	var cur *protocol.SkillView
+	for _, sk := range extensions.ListSkills(tn) {
+		if sk.ID == id {
+			cp := sk
+			cur = &cp
+			break
+		}
+	}
+	if cur == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "skill not found", "code": "NOT_FOUND"})
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	_ = decodeJSON(r, &req)
+	dis := extensions.LoadDisabledSet(tn, store.MetaDisabledSkills)
+	next := !cur.Enabled
+	if req.Enabled != nil {
+		next = *req.Enabled
+	}
+	dis[id] = !next
+	if err := extensions.SaveDisabledSet(tn, store.MetaDisabledSkills, dis); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	cur.Enabled = next
+	writeJSON(w, http.StatusOK, cur)
+}
+
+func (s *Server) handleListVault(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	var v vault.SQLiteVault
+	names, err := v.ListNames(tn.DB)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	out := make([]protocol.VaultSecretMeta, 0, len(names))
+	for _, n := range names {
+		if !strings.HasPrefix(n, store.VaultProviderPrefix) {
+			out = append(out, protocol.VaultSecretMeta{Name: n})
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func isReservedVaultName(name string) bool {
+	lc := strings.ToLower(name)
+	return strings.HasPrefix(lc, store.VaultProviderPrefix) || strings.HasPrefix(lc, "channel:")
+}
+
+func (s *Server) handlePutVault(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	name := strings.TrimSpace(r.PathValue("name"))
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "secret name required"})
+		return
+	}
+	if isReservedVaultName(name) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "reserved vault prefix", "code": "FORBIDDEN"})
+		return
+	}
+	var req protocol.PutVaultSecretRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	var v vault.SQLiteVault
+	if err := v.Put(tn.DB, tn.Cipher, name, []byte(req.Value), store.NowMs()); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, protocol.VaultSecretMeta{Name: name})
+}
+
+func (s *Server) handleDeleteVault(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	name := strings.TrimSpace(r.PathValue("name"))
+	if isReservedVaultName(name) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "reserved vault prefix", "code": "FORBIDDEN"})
+		return
+	}
+	var v vault.SQLiteVault
+	_, _ = v.Delete(tn.DB, name)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---------- Policy & Channels ----------
+
+func (s *Server) handleGetSandbox(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, tn.GetSandbox())
+}
+
+func (s *Server) handlePutSandbox(w http.ResponseWriter, r *http.Request) {
+	tn, ac, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	if s.Cfg.Mode == protocol.ServerModeServer && ac.Role != protocol.RoleOwner && ac.Role != protocol.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "admin or owner role required", "code": "FORBIDDEN"})
+		return
+	}
+	var pol protocol.SandboxPolicy
+	if err := decodeJSON(r, &pol); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	if err := tn.UpdateSandbox(pol); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, tn.GetSandbox())
+}
+
+func (s *Server) handleGetSandboxStatus(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, tools.DetectSandboxStatus(tn.GetSandbox()))
+}
+
+func (s *Server) handleTestSandbox(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, tools.RunSandboxSelfTest(r.Context(), tn.Dir, tn.GetSandbox()))
+}
+
+func (s *Server) handleGetTriage(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, tn.GetTriage())
+}
+
+func (s *Server) handlePutTriage(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	var pol protocol.TriagePolicy
+	if err := decodeJSON(r, &pol); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	if err := tn.UpdateTriage(pol); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, pol)
+}
+
+func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Channels.List(tn))
+}
+
+func (s *Server) handleToggleChannel(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	_ = decodeJSON(r, &req)
+	views, err := s.Channels.Toggle(tn, r.PathValue("id"), req.Enabled)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "NOT_FOUND"})
+		return
+	}
+	writeJSON(w, http.StatusOK, views)
+}
+
+func (s *Server) handleGetChannelConfig(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	cfg, err := s.Channels.GetConfig(tn, r.PathValue("provider"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handlePutChannelConfig(w http.ResponseWriter, r *http.Request) {
+	tn, ac, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	if s.Cfg.Mode == protocol.ServerModeServer && ac.Role != protocol.RoleOwner && ac.Role != protocol.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "admin or owner role required", "code": "FORBIDDEN"})
+		return
+	}
+	var req channels.UpdateChannelConfigRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	cfg, err := s.Channels.PutConfig(tn, r.PathValue("provider"), req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleStartChannelQR(w http.ResponseWriter, r *http.Request) {
+	tn, ac, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	resp, err := s.Channels.StartQRForTenant(r.Context(), tn, ac.AccountID, r.PathValue("provider"))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "code": "CHANNEL_UPSTREAM_ERROR"})
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleGetChannelQR(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	st, found := s.Channels.GetQRStatusForTenant(r.Context(), tn, r.PathValue("session_id"))
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "QR session not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleDisconnectChannel(w http.ResponseWriter, r *http.Request) {
+	tn, ac, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	provider := r.PathValue("provider")
+	if s.Accounts != nil && ac.AccountID != "" {
+		_ = s.Accounts.DeleteChannelBinding(r.Context(), ac.AccountID, provider)
+	}
+	views, err := s.Channels.Disconnect(tn, provider)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "NOT_FOUND"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channels": views})
+}
+
+func (s *Server) handleSimulateChannelMock(w http.ResponseWriter, r *http.Request) {
+	tn, _, ok := s.requireTenant(w, r)
+	if !ok {
+		return
+	}
+	var req protocol.ChannelMockSimulateRequest
+	_ = decodeJSON(r, &req)
+	res, err := s.Channels.SimulateMock(tn, r.PathValue("provider"), req)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "MOCK_DISABLED"})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

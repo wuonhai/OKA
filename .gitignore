@@ -24,8 +24,11 @@
 *.dpapi
 .oka/
 .oka-data/
+.oka_master.key
 oka-cloud-data/
 .oka-eval-sessions/
+/bench-lab/
+/.codex-attachments/
 config.toml
 cloud-config.toml
 *.local.toml

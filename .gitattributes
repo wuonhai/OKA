@@ -1,11 +1,18 @@
 # GitHub Linguist language detection rules
+backend/**/*.go linguist-detectable=true
+web/src/**/*.ts linguist-detectable=true
+web/src/**/*.tsx linguist-detectable=true
 crates/**/*.rs linguist-detectable=true
 ui/**/*.ts linguist-detectable=true
 ui/**/*.tsx linguist-detectable=true
 scripts/**/*.ps1 linguist-detectable=true
 scripts/**/*.mjs linguist-detectable=true
 
-# Mark lockfiles, docs, and deployment templates so language stats stay clean
+# Mark lockfiles, generated catalogs, docs, and deployment templates so language stats stay clean
+backend/go.sum linguist-generated=true
+web/package-lock.json linguist-generated=true
+backend/internal/market/data/catalog.json linguist-generated=true
+backend/internal/extensions/data/builtin_skills.json linguist-generated=true
 Cargo.lock linguist-generated=true
 docs/** linguist-documentation=true
 deploy/** linguist-documentation=true

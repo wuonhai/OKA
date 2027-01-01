@@ -71,6 +71,69 @@ jobs:
       - name: Check localize-web.mjs syntax
         run: node --check scripts/localize-web.mjs
 
+  go:
+    name: Go Backend (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Run go vet
+        working-directory: backend
+        run: go vet ./...
+
+      - name: Run Go tests
+        working-directory: backend
+        run: go test -count=1 ./...
+
+      - name: Build oka-server (CGO_ENABLED=0)
+        working-directory: backend
+        env:
+          CGO_ENABLED: "0"
+        run: go build -ldflags="-s -w" ./cmd/oka-server
+
+  web:
+    name: Web Frontend (React/TS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Type check
+        working-directory: web
+        run: npm run typecheck
+
+      - name: Run Vitest suite (includes Go↔TS contract parity)
+        working-directory: web
+        run: npm test
+
+      - name: Build production bundle
+        working-directory: web
+        run: npm run build
+
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -152,7 +215,7 @@ jobs:
   ci-gate:
     name: CI Gate
     runs-on: ubuntu-latest
-    needs: [hygiene, rust, ui]
+    needs: [hygiene, go, web, rust, ui]
     if: always()
     timeout-minutes: 2
     steps:
@@ -161,6 +224,8 @@ jobs:
         run: |
           set -euo pipefail
           HYGIENE="${{ needs.hygiene.result }}"
+          GO="${{ needs.go.result }}"
+          WEB="${{ needs.web.result }}"
           RUST="${{ needs.rust.result }}"
           UI="${{ needs.ui.result }}"
 
@@ -170,12 +235,14 @@ jobs:
             echo "| Job | Result |"
             echo "| --- | --- |"
             echo "| Security & Repo Hygiene | \`${HYGIENE}\` |"
+            echo "| Go Backend (Ubuntu + Windows) | \`${GO}\` |"
+            echo "| Web Frontend (React/TS) | \`${WEB}\` |"
             echo "| Rust (Ubuntu + Windows) | \`${RUST}\` |"
             echo "| UI (NSH 0.12) | \`${UI}\` |"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-          if [ "${HYGIENE}" != "success" ] || [ "${RUST}" != "success" ] || [ "${UI}" != "success" ]; then
-            echo "::error::CI Gate failed (hygiene=${HYGIENE}, rust=${RUST}, ui=${UI})."
+          if [ "${HYGIENE}" != "success" ] || [ "${GO}" != "success" ] || [ "${WEB}" != "success" ] || [ "${RUST}" != "success" ] || [ "${UI}" != "success" ]; then
+            echo "::error::CI Gate failed (hygiene=${HYGIENE}, go=${GO}, web=${WEB}, rust=${RUST}, ui=${UI})."
             exit 1
           fi
           echo "All required CI jobs passed."

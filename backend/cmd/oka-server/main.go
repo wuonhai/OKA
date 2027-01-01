@@ -1,0 +1,183 @@
+// Command oka-server starts the OKA v2 pure-Go backend serving REST APIs,
+// SSE real-time events, background AlwaysOn schedules, idle workspace eviction,
+// and static React/Vite/Tailwind frontend assets.
+package main
+
+import (
+	"context"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime"
+	"runtime/debug"
+	"syscall"
+	"time"
+
+	"github.com/wuonhai/oka/internal/auth"
+	"github.com/wuonhai/oka/internal/automation"
+	"github.com/wuonhai/oka/internal/config"
+	"github.com/wuonhai/oka/internal/httpapi"
+	"github.com/wuonhai/oka/internal/protocol"
+	"github.com/wuonhai/oka/internal/store"
+	"github.com/wuonhai/oka/internal/vault"
+)
+
+func main() {
+	if os.Getenv("GOMAXPROCS") == "" {
+		runtime.GOMAXPROCS(2)
+	}
+	var (
+		flagConfig    = flag.String("config", "", "path to config.toml")
+		flagBind      = flag.String("bind", "", "listen address (overrides OKA_BIND)")
+		flagMode      = flag.String("mode", "", "local or server (overrides OKA_MODE)")
+		flagDataDir   = flag.String("data-dir", "", "data directory (overrides OKA_DATA_DIR)")
+		flagStaticDir = flag.String("static-dir", "", "static frontend dist dir (overrides OKA_STATIC_DIR)")
+	)
+	flag.Parse()
+
+	cfg, err := config.Load(*flagConfig)
+	if err != nil {
+		log.Fatalf("config load failed: %v", err)
+	}
+	if *flagBind != "" {
+		cfg.Bind = *flagBind
+	}
+	if *flagMode != "" {
+		cfg.Mode = protocol.ServerMode(*flagMode)
+	}
+	if *flagDataDir != "" {
+		cfg.DataDir = *flagDataDir
+	}
+	if *flagStaticDir != "" {
+		cfg.StaticDir = *flagStaticDir
+	}
+	staticDir := config.ResolveStaticDir(cfg.StaticDir)
+
+	masterSecret := []byte(cfg.EmbedSecret)
+	if len(masterSecret) == 0 {
+		persisted, err := vault.LoadOrCreateMasterKey(cfg.DataDir)
+		if err != nil {
+			log.Fatalf("load or create master key failed: %v", err)
+		}
+		masterSecret = persisted
+		cfg.EmbedSecret = string(masterSecret)
+	}
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	appCtx, cancelApp := context.WithCancel(context.Background())
+
+	var accStore auth.AccountStore
+	if cfg.Mode == protocol.ServerModeServer || cfg.AccountDBURL != "" {
+		accStore, err = auth.OpenAccountStore(appCtx, cfg.DataDir, cfg.AccountDBURL)
+		if err != nil {
+			log.Fatalf("open account store failed: %v", err)
+		}
+		if cfg.Owner != nil {
+			if _, err := accStore.SyncPresetOwner(appCtx, cfg.Owner.Username, cfg.Owner.Password, store.NowMs()); err != nil {
+				_ = accStore.Close()
+				log.Fatalf("sync preset owner failed: %v", err)
+			}
+		}
+	}
+
+	provs, keys := cfg.ToProtocolProvidersAndKeys()
+	routing := cfg.EffectiveRouting(provs)
+	vaultKey := vault.DeriveKey(masterSecret, "vault")
+	pool, err := store.NewPool(cfg.Mode, cfg.DataDir, vaultKey, provs, keys, routing)
+	if err != nil {
+		if accStore != nil {
+			_ = accStore.Close()
+		}
+		log.Fatalf("init workspace pool failed: %v", err)
+	}
+
+	signer := auth.NewTokenSigner(masterSecret)
+	api := httpapi.NewServer(cfg, pool, accStore, signer, staticDir)
+	if n := pool.HydrateScheduleWakeups(); n > 0 {
+		log.Printf("hydrated %d workspace AlwaysOn schedule wakeup(s)", n)
+	}
+	api.Channels.RestoreWorkers(appCtx, pool)
+
+	// Background AlwaysOn scheduler, idle workspace evictor & expired session pruner
+	bgDone := make(chan struct{})
+	go func() {
+		defer close(bgDone)
+		schedTick := time.NewTicker(15 * time.Second)
+		evictTick := time.NewTicker(60 * time.Second)
+		pruneTick := time.NewTicker(10 * time.Minute)
+		defer schedTick.Stop()
+		defer evictTick.Stop()
+		defer pruneTick.Stop()
+		for {
+			select {
+			case <-appCtx.Done():
+				return
+			case <-schedTick.C:
+				automation.TickDueSchedules(appCtx, pool, store.NowMs(), func(dctx context.Context, t *store.Tenant, sc protocol.Schedule) (string, string, error) {
+					resp, err := api.Agent.SendUserMessage(dctx, t, t.GetAccountID(), protocol.SendMessageRequest{Text: sc.Prompt}, "schedule")
+					if err != nil {
+						return "", "", err
+					}
+					tid := ""
+					if resp.TaskID != nil {
+						tid = *resp.TaskID
+					}
+					return tid, resp.MessageID, nil
+				})
+			case <-evictTick.C:
+				if pool.EvictIdle(store.NowMs(), 10*60*1000) > 0 {
+					debug.FreeOSMemory()
+				}
+			case <-pruneTick.C:
+				if accStore != nil {
+					_, _ = accStore.PruneExpiredSessions(appCtx, store.NowMs())
+				}
+			}
+		}
+	}()
+
+	srv := &http.Server{
+		Addr:              cfg.Bind,
+		Handler:           api.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+	log.Printf("oka-server v%s listening on http://%s (%s, static=%q)", httpapi.Version, cfg.Bind, cfg.RedactedString(), staticDir)
+
+	shutDone := make(chan struct{})
+	go func() {
+		defer close(shutDone)
+		<-sigCtx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		cancelApp()
+		api.Channels.Shutdown()
+		<-bgDone
+		pool.CloseAll()
+		if accStore != nil {
+			_ = accStore.Close()
+		}
+		log.Fatalf("server error: %v", err)
+	}
+	// Graceful drain sequence: wait HTTP shutdown -> cancel bg -> stop channels -> drain agent turns -> drain activeOps -> close DBs
+	<-shutDone
+	cancelApp()
+	api.Channels.Shutdown()
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), 5*time.Second)
+	api.Agent.Shutdown(drainCtx)
+	cancelDrain()
+	<-bgDone
+	pool.WaitActiveOps(5 * time.Second)
+	pool.CloseAll()
+	if accStore != nil {
+		_ = accStore.Close()
+	}
+}
