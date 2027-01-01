@@ -221,7 +221,7 @@ docker compose up -d --build
 docker compose --profile postgres up -d --build
 ```
 
-> **提示**：`docker-compose.yml` 已为非 root `bubblewrap` 配置 `security_opt: [apparmor:unconfined, seccomp:unconfined, systempaths:unconfined]`（无需 `--privileged` 或 `SYS_ADMIN`）。生产公网访问请置于 Nginx / Caddy HTTPS 反代之后，可直接使用 [deploy/nginx-oka.conf.example](deploy/nginx-oka.conf.example)。
+> **提示**：`docker-compose.yml` 已为非 root `bubblewrap` 配置 `security_opt: [apparmor=unconfined, seccomp=unconfined, systempaths=unconfined]`（无需 `--privileged` 或 `SYS_ADMIN`）。生产公网访问请置于 Nginx / Caddy HTTPS 反代之后，可直接使用 [deploy/nginx-oka.conf.example](deploy/nginx-oka.conf.example)。
 
 ### 4. 开发模式
 

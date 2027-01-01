@@ -5,14 +5,15 @@ services:
       dockerfile: Dockerfile
     container_name: oka-server
     restart: unless-stopped
+    command: ["--release", "--config", "/config/config.toml"]
     ports:
       - "${OKA_BIND_HOST:-127.0.0.1}:${OKA_PORT:-7788}:7788"
     # Required for non-root bubblewrap (bwrap) user/PID/IPC/net namespace sandboxing
     # without granting privileged mode or SYS_ADMIN.
     security_opt:
-      - apparmor:unconfined
-      - seccomp:unconfined
-      - systempaths:unconfined
+      - apparmor=unconfined
+      - seccomp=unconfined
+      - systempaths=unconfined
     environment:
       - OKA_CONFIG=/config/config.toml
       - OKA_TRUST_PROXY=${OKA_TRUST_PROXY:-true}
