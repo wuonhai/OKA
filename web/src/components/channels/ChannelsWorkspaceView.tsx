@@ -18,11 +18,14 @@ export function ChannelsWorkspaceView() {
   const channels = useStore(settingsStore, (s) => s.channels);
   const liveChannels = useStore(workspaceStore, (s) => s.liveStatus?.activeChannels ?? null);
 
+  const isExternalChannel = (raw: string) => raw.trim().toLowerCase() !== "web";
   const connectedFromSettings = channels.filter(
-    (c) => c.connected || c.status === "online" || c.status === "bound" || c.boundExternalId,
+    (c) =>
+      isExternalChannel(c.provider || c.id) &&
+      (c.connected || c.status === "online" || c.status === "bound" || c.boundExternalId),
   );
   const activeNames = liveChannels
-    ? liveChannels.map(channelLabel)
+    ? liveChannels.filter(isExternalChannel).map(channelLabel)
     : connectedFromSettings.map((c) => channelLabel(c.provider || c.id));
   const uniqueActive = Array.from(new Set(activeNames));
 

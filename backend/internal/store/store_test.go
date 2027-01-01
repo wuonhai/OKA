@@ -86,3 +86,15 @@ func TestEventRingMonotonicReplayAndEphemeral(t *testing.T) {
 		t.Fatal("expected resync_required for evicted cursor")
 	}
 }
+
+func TestMergeModelStateStripsLegacyFauxInRelease(t *testing.T) {
+	legacyFaux := protocol.ModelProviderConfig{ID: "faux", Name: "Faux Local", API: "faux", HasKey: true, Enabled: true}
+	fauxRouting := protocol.ModelRoutingConfig{Primary: protocol.ModelRef{ProviderID: "faux", ModelID: "faux-1"}}
+	st := MergeModelState(nil, nil, protocol.ModelRoutingConfig{}, []protocol.ModelProviderConfig{legacyFaux}, nil, &fauxRouting, nil)
+	if len(st.Providers) != 0 {
+		t.Fatalf("expected legacy faux stripped in release mode, got %+v", st.Providers)
+	}
+	if st.Routing.Primary.ProviderID != "" {
+		t.Fatalf("expected faux primary routing cleared in release mode, got %+v", st.Routing)
+	}
+}

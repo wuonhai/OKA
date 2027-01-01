@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,6 +33,9 @@ type SandboxStatus struct {
 	PythonAvailable   bool   `json:"pythonAvailable"`
 	PythonPath        string `json:"pythonPath,omitempty"`
 	PythonVersion     string `json:"pythonVersion,omitempty"`
+	GoAvailable       bool   `json:"goAvailable,omitempty"`
+	GoPath            string `json:"goPath,omitempty"`
+	GoVersion         string `json:"goVersion,omitempty"`
 	EnvSanitized      bool   `json:"envSanitized"`
 	NetworkIsolation  string `json:"networkIsolation"`
 }
@@ -317,19 +321,117 @@ func probePython() (string, string, bool) {
 	return "", "", false
 }
 
+func probeGo() (string, string, bool) {
+	cands := []string{}
+	if p, err := exec.LookPath("go"); err == nil {
+		cands = append(cands, p)
+	}
+	if runtime.GOOS != "windows" {
+		cands = append(cands, "/usr/local/go/bin/go")
+	}
+	seen := map[string]bool{}
+	for _, c := range cands {
+		if seen[c] {
+			continue
+		}
+		seen[c] = true
+		if st, err := os.Stat(c); err != nil || st.IsDir() {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		cmd := exec.CommandContext(ctx, c, "version")
+		cmd.Stdin = strings.NewReader("")
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil {
+			continue
+		}
+		first, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+		if first != "" {
+			return c, strings.TrimSpace(first), true
+		}
+	}
+	return "", "", false
+}
+
+var (
+	bwrapProbeMu     sync.Mutex
+	bwrapProbeAt     time.Time
+	bwrapProbeOK     bool
+	bwrapProbeReason string
+)
+
+func probeBwrap() (bool, string) {
+	if runtime.GOOS != "linux" {
+		return false, ""
+	}
+	bwrapProbeMu.Lock()
+	if !bwrapProbeAt.IsZero() && time.Since(bwrapProbeAt) < 30*time.Second {
+		ok, reason := bwrapProbeOK, bwrapProbeReason
+		bwrapProbeMu.Unlock()
+		return ok, reason
+	}
+	bwrapProbeMu.Unlock()
+
+	bwrapPath, bwrapErr := exec.LookPath("bwrap")
+	if bwrapErr != nil || bwrapPath == "" {
+		reason := "未检测到 bubblewrap (bwrap)，可执行 sudo apt install bubblewrap 或 sudo dnf install bubblewrap 启用 Linux namespace 沙箱。"
+		bwrapProbeMu.Lock()
+		bwrapProbeAt, bwrapProbeOK, bwrapProbeReason = time.Now(), false, reason
+		bwrapProbeMu.Unlock()
+		return false, reason
+	}
+
+	args := []string{}
+	if os.Geteuid() != 0 {
+		args = append(args, "--unshare-user")
+	} else {
+		args = append(args, "--unshare-user-try")
+	}
+	args = append(args,
+		"--unshare-pid",
+		"--proc", "/proc",
+		"--dev", "/dev",
+		"--ro-bind", "/usr", "/usr",
+		"--ro-bind-try", "/bin", "/bin",
+		"--ro-bind-try", "/lib", "/lib",
+		"--ro-bind-try", "/lib64", "/lib64",
+		"--", "true",
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bwrapPath, args...)
+	cmd.Stdin = strings.NewReader("")
+	out, err := cmd.CombinedOutput()
+	ok := err == nil
+	reason := ""
+	if !ok {
+		detail := strings.TrimSpace(string(out))
+		if detail == "" {
+			detail = err.Error()
+		}
+		reason = fmt.Sprintf("检测到 bwrap，但内核/容器策略禁止创建沙箱 (%s)。Docker 请配置 security_opt: [apparmor:unconfined, seccomp:unconfined, systempaths:unconfined]。", detail)
+	}
+	bwrapProbeMu.Lock()
+	bwrapProbeAt, bwrapProbeOK, bwrapProbeReason = time.Now(), ok, reason
+	bwrapProbeMu.Unlock()
+	return ok, reason
+}
+
 func DetectSandboxStatus(pol protocol.SandboxPolicy) SandboxStatus {
 	cfgBackend := normalizeSandboxBackend(pol.Backend)
-	bwrapPath, bwrapErr := exec.LookPath("bwrap")
-	bwrapAvail := runtime.GOOS == "linux" && bwrapErr == nil && bwrapPath != ""
+	bwrapAvail, bwrapHint := probeBwrap()
 	_, dockerErr := exec.LookPath("docker")
 	nodePath, nodeVer, nodeOK := probeNode()
 	pyPath, pyVer, pyOK := probePython()
+	goPath, goVer, goOK := probeGo()
 
 	st := SandboxStatus{
 		OS:                runtime.GOOS,
 		Arch:              runtime.GOARCH,
 		ConfiguredBackend: cfgBackend,
 		BwrapAvailable:    bwrapAvail,
+		BwrapHint:         bwrapHint,
 		DockerAvailable:   dockerErr == nil,
 		NodeAvailable:     nodeOK,
 		NodePath:          nodePath,
@@ -337,10 +439,10 @@ func DetectSandboxStatus(pol protocol.SandboxPolicy) SandboxStatus {
 		PythonAvailable:   pyOK,
 		PythonPath:        pyPath,
 		PythonVersion:     pyVer,
+		GoAvailable:       goOK,
+		GoPath:            goPath,
+		GoVersion:         goVer,
 		EnvSanitized:      true,
-	}
-	if runtime.GOOS == "linux" && !bwrapAvail {
-		st.BwrapHint = "未检测到 bubblewrap (bwrap)，可执行 sudo apt install bubblewrap 或 sudo dnf install bubblewrap 启用 Linux namespace 沙箱。"
 	}
 	switch {
 	case cfgBackend == "local":
@@ -390,11 +492,8 @@ func prepareSandboxEnv(root string, pol protocol.SandboxPolicy, baseEnv []string
 }
 
 func hasBwrap() bool {
-	if runtime.GOOS != "linux" {
-		return false
-	}
-	_, err := exec.LookPath("bwrap")
-	return err == nil
+	ok, _ := probeBwrap()
+	return ok
 }
 
 func RunShellWithPolicy(ctx context.Context, root, command string, timeout time.Duration, detach bool, pol protocol.SandboxPolicy) (ShellResult, error) {
@@ -576,14 +675,20 @@ func buildBwrapArgs(root string, pol protocol.SandboxPolicy, env []string, prog 
 	if err != nil {
 		absRoot = root
 	}
-	args := []string{
+	args := []string{}
+	if os.Geteuid() != 0 {
+		args = append(args, "--unshare-user")
+	} else {
+		args = append(args, "--unshare-user-try")
+	}
+	args = append(args,
 		"--unshare-pid",
 		"--unshare-ipc",
 		"--unshare-uts",
 		"--unshare-cgroup-try",
 		"--die-with-parent",
 		"--new-session",
-	}
+	)
 	if pol.DenyNetwork {
 		args = append(args, "--unshare-net")
 	}
@@ -593,6 +698,8 @@ func buildBwrapArgs(root string, pol protocol.SandboxPolicy, env []string, prog 
 		"--ro-bind-try", "/bin", "/bin",
 		"--ro-bind-try", "/lib", "/lib",
 		"--ro-bind-try", "/lib64", "/lib64",
+		"--ro-bind-try", "/etc/alternatives", "/etc/alternatives",
+		"--ro-bind-try", "/etc/ca-certificates.conf", "/etc/ca-certificates.conf",
 		"--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf",
 		"--ro-bind-try", "/etc/ssl/certs", "/etc/ssl/certs",
 		"--ro-bind-try", "/etc/localtime", "/etc/localtime",

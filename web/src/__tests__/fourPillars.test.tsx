@@ -136,6 +136,7 @@ describe("Four Pillars frontend upgrades", () => {
         capabilities: { multiUser: true, localCua: false, localFsWatcher: false },
         profile: { userName: "你", assistantName: "oka", communicationStyle: "", onboardingCompleted: true },
         role: "owner",
+        debugMode: true,
       },
     });
     chatStore.setState({
@@ -436,6 +437,9 @@ describe("Four Pillars frontend upgrades", () => {
             configuredBackend: "auto",
             envSanitized: true,
             networkIsolation: "policy_enforced",
+            goAvailable: true,
+            goVersion: "go1.24.1",
+            goPath: "C:\\Go\\bin\\go.exe",
           });
         }
         return json({});
@@ -456,5 +460,7 @@ describe("Four Pillars frontend upgrades", () => {
     expect(screen.getByTestId("sandbox-status-card")).not.toHaveTextContent("auto（自动推荐）");
     expect(screen.getByTestId("sandbox-status-card")).toHaveTextContent("已启用脱敏隔离");
     expect(screen.getByTestId("sandbox-status-card")).toHaveTextContent("policy_enforced");
+    expect(screen.getByTestId("sandbox-status-card")).toHaveTextContent("Go 运行时");
+    expect(screen.getByTestId("sandbox-status-card")).toHaveTextContent("go1.24.1");
   });
 });

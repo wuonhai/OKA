@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -48,9 +49,12 @@ type ChannelConfigRecord struct {
 	ILinkBaseURL string `json:"ilinkBaseUrl,omitempty"` // WeChat iLink
 }
 
+var ErrMockDisabled = errors.New("channel mock disabled")
+
 type ChannelConfigView struct {
 	Provider     string `json:"provider"`
 	Mode         string `json:"mode"`
+	MockAllowed  bool   `json:"mockAllowed,omitempty"`
 	AppID        string `json:"appId,omitempty"`
 	HasAppSecret bool   `json:"hasAppSecret"`
 	Domain       string `json:"domain,omitempty"`
@@ -342,9 +346,9 @@ func (g *Gateway) SendToChannel(ctx context.Context, t *store.Tenant, provider, 
 	if t == nil {
 		return "", fmt.Errorf("tenant is required")
 	}
-	payload := strings.TrimSpace(text)
+	payload := PlainMarkdown(text)
 	if fp := strings.TrimSpace(filePath); fp != "" {
-		notice := "[附件文件: " + filepath.Base(fp) + " (" + fp + ")]"
+		notice := "文件「" + filepath.Base(fp) + "」请在 OKA 网页端查看。"
 		if payload != "" {
 			payload += "\n\n" + notice
 		} else {
@@ -561,16 +565,16 @@ func saveChannelConfigs(t *store.Tenant, cfg map[string]ChannelConfigRecord) err
 }
 
 func (g *Gateway) EffectiveMode(t *store.Tenant, provider string) string {
+	if !g.MockEnabled {
+		return "live"
+	}
 	if t != nil {
 		cfgs := loadChannelConfigs(t)
 		if rec, ok := cfgs[provider]; ok && (rec.Mode == "live" || rec.Mode == "mock") {
 			return rec.Mode
 		}
 	}
-	if g.MockEnabled {
-		return "mock"
-	}
-	return "live"
+	return "mock"
 }
 
 func (g *Gateway) GetConfig(t *store.Tenant, provider string) (ChannelConfigView, error) {
@@ -579,17 +583,17 @@ func (g *Gateway) GetConfig(t *store.Tenant, provider string) (ChannelConfigView
 	}
 	cfgs := loadChannelConfigs(t)
 	rec := cfgs[provider]
-	mode := rec.Mode
-	if mode != "live" && mode != "mock" {
-		if g.MockEnabled {
+	mode := "live"
+	if g.MockEnabled {
+		mode = rec.Mode
+		if mode != "live" && mode != "mock" {
 			mode = "mock"
-		} else {
-			mode = "live"
 		}
 	}
 	view := ChannelConfigView{
-		Provider: provider,
-		Mode:     mode,
+		Provider:    provider,
+		Mode:        mode,
+		MockAllowed: g.MockEnabled,
 	}
 	if provider == "feishu" {
 		view.AppID = rec.AppID
@@ -626,6 +630,9 @@ func (g *Gateway) PutConfig(t *store.Tenant, provider string, req UpdateChannelC
 		m := strings.ToLower(strings.TrimSpace(*req.Mode))
 		if m != "live" && m != "mock" {
 			return ChannelConfigView{}, fmt.Errorf("mode must be 'live' or 'mock'")
+		}
+		if m == "mock" && !g.MockEnabled {
+			return ChannelConfigView{}, ErrMockDisabled
 		}
 		rec.Mode = m
 	}
@@ -686,7 +693,7 @@ func (g *Gateway) List(t *store.Tenant) []protocol.ChannelView {
 			}
 		}
 		modeStr := g.EffectiveMode(t, id)
-		if bound && b.Mode != "" {
+		if g.MockEnabled && bound && b.Mode != "" {
 			modeStr = b.Mode
 		}
 		var dispPtr, extPtr *string
@@ -717,25 +724,19 @@ func (g *Gateway) List(t *store.Tenant) []protocol.ChannelView {
 			Mode:             strPtr(modeStr),
 		}
 	}
-	webEn := en("web", true)
-	webStatus := "disconnected"
-	if webEn {
-		webStatus = "connected"
-	}
 	return []protocol.ChannelView{
-		{ID: "web", Name: "Web 聊天", Enabled: webEn, Connected: webEn, EmojiAckEnabled: true, Provider: strPtr("web"), Status: strPtr(webStatus), Mode: strPtr("native")},
 		buildExternal("feishu", "飞书", true),
 		buildExternal("wechat", "微信", false),
 	}
 }
 
 func (g *Gateway) Toggle(t *store.Tenant, id string, enabled *bool) ([]protocol.ChannelView, error) {
-	if id != "web" && id != "feishu" && id != "wechat" {
+	if id != "feishu" && id != "wechat" {
 		return nil, fmt.Errorf("channel not found")
 	}
 	overrides := map[string]bool{}
 	_, _ = store.GetMetaJSON(t.DB, store.MetaChannelOverride, &overrides)
-	cur := id == "web"
+	cur := false
 	if v, ok := overrides[id]; ok {
 		cur = v
 	}
@@ -753,7 +754,7 @@ func (g *Gateway) Toggle(t *store.Tenant, id string, enabled *bool) ([]protocol.
 }
 
 func (g *Gateway) Disconnect(t *store.Tenant, provider string) ([]protocol.ChannelView, error) {
-	if provider != "feishu" && provider != "wechat" && provider != "web" {
+	if provider != "feishu" && provider != "wechat" {
 		return nil, fmt.Errorf("channel not found")
 	}
 	if provider == "wechat" {
@@ -1007,8 +1008,8 @@ func buildFeishuCard(decisionID, title, body string, resolved bool, label string
 }
 
 func (g *Gateway) SimulateMock(t *store.Tenant, provider string, req protocol.ChannelMockSimulateRequest) (map[string]any, error) {
-	if !g.MockEnabled && g.EffectiveMode(t, provider) != "mock" {
-		return nil, fmt.Errorf("channel mock disabled")
+	if !g.MockEnabled {
+		return nil, ErrMockDisabled
 	}
 	action := strings.TrimSpace(req.Action)
 	sid := ""

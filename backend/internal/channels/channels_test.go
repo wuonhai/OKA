@@ -31,11 +31,11 @@ func TestChannelsQRScanConfirmDisconnectAndMockCards(t *testing.T) {
 	tn, _ := pool.Open(store.DefaultLocalWorkspaceID)
 	gw := NewGateway(true)
 
-	// 1. Toggle keeps all 3 channels
+	// 1. Toggle keeps both remote IM channels (no pseudo "web" channel)
 	on := true
 	views, err := gw.Toggle(tn, "feishu", &on)
-	if err != nil || len(views) != 3 {
-		t.Fatalf("expected 3 channels preserved, got %+v err=%v", views, err)
+	if err != nil || len(views) != 2 {
+		t.Fatalf("expected 2 remote channels (feishu, wechat), got %+v err=%v", views, err)
 	}
 
 	// 2. QR start -> scan MUST NOT bind yet

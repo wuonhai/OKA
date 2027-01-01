@@ -3,11 +3,12 @@ import { ContextMenu, type ContextMenuEntry, MENU_MOD } from "../../design/Conte
 import { ModalShell, Pill, RoundButton } from "../../design/controls.tsx";
 import { GLASS_CLASS } from "../../design/glass.ts";
 import { FileTypeIcon, Icon } from "../../design/icons.tsx";
-import { cn, exportCsv, formatBytes, formatTime, isSafeResourceUrl, messageSummary } from "../../lib/utils.ts";
+import { cn, formatBytes, formatTime, isSafeResourceUrl, messageSummary } from "../../lib/utils.ts";
 import { api, downloadArtifact, openArtifactPreview } from "../../store/index.ts";
 import { openMediaViewer, showToast } from "../../store/uiStore.ts";
 import type { Artifact, ChatMessage, DecisionCard, MessageBlock } from "../../types/index.ts";
 import { DecisionCardView } from "./DecisionCardView.tsx";
+import { ComparisonTable } from "./ComparisonTable.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 
 type ToolCapsuleBlock = Extract<MessageBlock, { type: "tool_capsule" }>;
@@ -164,6 +165,7 @@ export const MessageItem = React.memo(function MessageItem({
     );
   };
 
+  const interactive = msg.status === "complete" && !isUser && (!msg.sourceChannel || msg.sourceChannel === "web");
   const toolCapsules = msg.blocks.filter((b): b is ToolCapsuleBlock => b.type === "tool_capsule");
   const hasToolDetails = Boolean(msg.thinking) || toolCapsules.length > 0;
   const contentBlocks = msg.blocks.filter((b) => b.type !== "tool_capsule");
@@ -196,11 +198,6 @@ export const MessageItem = React.memo(function MessageItem({
     showToast("已复制消息");
   };
 
-  const copyTsv = (headers: string[], rows: string[][]) => {
-    const tsv = [headers, ...rows].map((r) => r.join("\t")).join("\n");
-    void navigator.clipboard?.writeText(tsv);
-    showToast("已复制 TSV");
-  };
 
   const handleContextMenu = (e: React.MouseEvent) => {
     if (!hasMessageBody) return;
@@ -335,52 +332,10 @@ export const MessageItem = React.memo(function MessageItem({
                 {blk.markdown}
               </p>
             ) : (
-              <MarkdownContent key={idx} text={blk.markdown} />
+              <MarkdownContent key={idx} text={blk.markdown} streaming={msg.status === "streaming"} interactive={interactive} />
             );
           case "table":
-            return (
-              <div key={idx} className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold">{blk.title || "数据表"}</span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => copyTsv(blk.headers, blk.rows)}
-                      className="cursor-pointer rounded-md px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10"
-                    >
-                      复制 TSV
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => exportCsv(blk.title || "table", blk.headers, blk.rows)}
-                      className="cursor-pointer rounded-md px-2 py-0.5 text-[11px] text-primary hover:bg-black/5 dark:hover:bg-white/10"
-                    >
-                      导出 CSV
-                    </button>
-                  </div>
-                </div>
-                <div className="oka-thin-scroll overflow-x-auto rounded-xl border border-border bg-card">
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead className="bg-muted">
-                      <tr>
-                        {blk.headers.map((h, j) => (
-                          <th key={j} className="whitespace-nowrap border-b border-border px-3 py-2 font-semibold">{h}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {blk.rows.map((r, rIdx) => (
-                        <tr key={rIdx} className="border-b border-border/60 last:border-b-0">
-                          {r.map((c, cIdx) => (
-                            <td key={cIdx} className="whitespace-nowrap px-3 py-1.5">{c}</td>
-                          ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            );
+            return <ComparisonTable key={idx} headers={blk.headers} rows={blk.rows} title={blk.title || "数据表"} interactive={interactive} />;
           case "decision_ref": {
             const decId = blk.decision_id ?? blk.decisionId ?? "";
             const card = decisions.find((d) => d.decisionId === decId);

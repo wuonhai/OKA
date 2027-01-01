@@ -15,7 +15,7 @@ import (
 
 const (
 	DefaultBind    = "127.0.0.1:7788"
-	DefaultDataDir = ".oka-data"
+	DefaultDataDir = "data"
 )
 
 type SignupMode string
@@ -66,6 +66,7 @@ type AppConfig struct {
 	SignupMode         SignupMode
 	InviteCodes        []string
 	ChannelMockEnabled *bool
+	Debug              bool
 	Channels           ChannelBridgeConfig
 }
 
@@ -132,63 +133,32 @@ func ExpandHome(path string) (string, error) {
 
 func Load(explicitConfigPath string) (AppConfig, error) {
 	path := strings.TrimSpace(explicitConfigPath)
-	if path == "" {
-		path = strings.TrimSpace(os.Getenv("OKA_CONFIG"))
-	}
-	home, homeErr := os.UserHomeDir()
-	var preferred string
-	if homeErr == nil {
-		preferred = filepath.Join(home, ".oka", "config.toml")
-	}
-	if path == "" {
-		// Only a missing file allows fallback. An invalid or unreadable hosted
-		// configuration must never silently start a local-mode server.
-		for _, candidate := range []string{preferred, "config.toml"} {
-			if candidate == "" {
-				continue
-			}
-			if _, err := os.Lstat(candidate); os.IsNotExist(err) {
-				continue
-			} else if err != nil {
-				return AppConfig{}, fmt.Errorf("inspect config %s: %w", candidate, err)
-			}
-			path = candidate
-			break
-		}
-	}
-	if path == "" {
-		return LoadWith("", os.LookupEnv)
+	implicit := path == ""
+	if implicit {
+		path = "~/.oka/config.toml"
 	}
 	path, err := ExpandHome(path)
 	if err != nil {
 		return AppConfig{}, err
 	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return AppConfig{}, err
+	}
+	if implicit {
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			return loadWithBase("", os.LookupEnv, filepath.Dir(path))
+		}
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return AppConfig{}, fmt.Errorf("read config %s: %w", path, err)
 	}
-	var base string
-	if preferred != "" && sameConfigFile(path, preferred) {
-		base = filepath.Dir(preferred)
-	}
-	cfg, err := loadWithBase(string(b), os.LookupEnv, base)
+	cfg, err := loadWithBase(string(b), os.LookupEnv, filepath.Dir(path))
 	if err != nil {
 		return AppConfig{}, fmt.Errorf("load config %s: %w", path, err)
 	}
 	return cfg, nil
-}
-
-func sameConfigFile(path, preferred string) bool {
-	if path == preferred {
-		return true
-	}
-	// Explicit paths can use a different drive-letter case or a symlink.
-	file, err := os.Stat(path)
-	if err != nil {
-		return false
-	}
-	target, err := os.Stat(preferred)
-	return err == nil && os.SameFile(file, target)
 }
 
 func LoadWith(tomlText string, envFn func(string) (string, bool)) (AppConfig, error) {
@@ -197,16 +167,12 @@ func LoadWith(tomlText string, envFn func(string) (string, bool)) (AppConfig, er
 
 func loadWithBase(tomlText string, envFn func(string) (string, bool), base string) (AppConfig, error) {
 	cfg := Default()
-	if base != "" {
-		cfg.DataDir = "data"
-	}
 	if strings.TrimSpace(tomlText) != "" {
 		if err := cfg.applyTOML(tomlText); err != nil {
 			return AppConfig{}, err
 		}
 	}
-	// Home configuration travels with the account. Preserve working-directory
-	// semantics for legacy config files, environment overrides and CLI flags.
+	// Resolve file values before environment and command-line overrides.
 	for _, path := range []*string{&cfg.DataDir, &cfg.StaticDir} {
 		expanded, err := ExpandHome(*path)
 		if err != nil {
@@ -287,6 +253,9 @@ func (c *AppConfig) applyTOML(raw string) error {
 	if b, ok := boolVal(root, "channel_mock_enabled"); ok {
 		c.ChannelMockEnabled = &b
 	}
+	if b, ok := boolVal(root, "debug"); ok {
+		c.Debug = b
+	}
 	if fa := parseFrameAncestorsAny(root["frame_ancestors"]); len(fa) > 0 {
 		c.FrameAncestors = fa
 	}
@@ -362,7 +331,7 @@ func (c *AppConfig) applyTOML(raw string) error {
 	// Legacy root provider sections like [benchmark] / [qiniu]
 	known := []string{
 		"bind", "mode", "data_dir", "static_dir", "embed_secret", "frame_ancestors",
-		"account_db_url", "signup_mode", "invite_code", "invite_codes", "channel_mock_enabled",
+		"account_db_url", "signup_mode", "invite_code", "invite_codes", "channel_mock_enabled", "debug",
 		"channels", "csp", "owner", "owner_username", "owner_password", "providers", "routing",
 	}
 	for sec, val := range root {
@@ -472,6 +441,10 @@ func (c *AppConfig) applyEnv(envFn func(string) (string, bool)) error {
 		b := lc == "1" || lc == "true" || lc == "yes"
 		c.ChannelMockEnabled = &b
 	}
+	if v, ok := get("OKA_DEBUG"); ok && strings.TrimSpace(v) != "" {
+		lc := strings.ToLower(strings.TrimSpace(v))
+		c.Debug = lc == "1" || lc == "true" || lc == "yes"
+	}
 	u, hasU := get("OKA_OWNER_USERNAME")
 	p, hasP := get("OKA_OWNER_PASSWORD")
 	if (hasU && strings.TrimSpace(u) != "") || (hasP && p != "") {
@@ -518,7 +491,7 @@ func (c AppConfig) ToProtocolProvidersAndKeys() ([]protocol.ModelProviderConfig,
 			Models:  s.Models,
 		})
 	}
-	if !slices.ContainsFunc(provs, func(p protocol.ModelProviderConfig) bool { return p.ID == "faux" }) {
+	if c.Debug && !slices.ContainsFunc(provs, func(p protocol.ModelProviderConfig) bool { return p.ID == "faux" }) {
 		provs = append(provs, protocol.ModelProviderConfig{
 			ID:      "faux",
 			Name:    "Faux Local",
@@ -545,8 +518,14 @@ func (c AppConfig) EffectiveRouting(provs []protocol.ModelProviderConfig) protoc
 			}.Normalized()
 		}
 	}
+	if c.Debug {
+		return protocol.ModelRoutingConfig{
+			Primary:       protocol.ModelRef{ProviderID: "faux", ModelID: "faux-1"},
+			ThinkingLevel: protocol.ThinkingHigh,
+			WebSearch:     protocol.WebSearchAuto,
+		}.Normalized()
+	}
 	return protocol.ModelRoutingConfig{
-		Primary:       protocol.ModelRef{ProviderID: "faux", ModelID: "faux-1"},
 		ThinkingLevel: protocol.ThinkingHigh,
 		WebSearch:     protocol.WebSearchAuto,
 	}.Normalized()

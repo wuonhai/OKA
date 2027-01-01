@@ -1,0 +1,47 @@
+services:
+  oka:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: oka-server
+    restart: unless-stopped
+    ports:
+      - "${OKA_BIND_HOST:-127.0.0.1}:${OKA_PORT:-7788}:7788"
+    # Required for non-root bubblewrap (bwrap) user/PID/IPC/net namespace sandboxing
+    # without granting privileged mode or SYS_ADMIN.
+    security_opt:
+      - apparmor:unconfined
+      - seccomp:unconfined
+      - systempaths:unconfined
+    environment:
+      - OKA_CONFIG=/config/config.toml
+      - OKA_TRUST_PROXY=${OKA_TRUST_PROXY:-true}
+      - OKA_ALLOWED_ORIGINS=${OKA_ALLOWED_ORIGINS:-}
+      - OKA_DEBUG=${OKA_DEBUG:-false}
+      - TZ=${TZ:-Asia/Shanghai}
+    volumes:
+      - ${OKA_CONFIG_FILE:-./config.toml}:/config/config.toml:ro
+      - ${OKA_DATA_DIR:-./oka-data}:/data
+
+  # Optional PostgreSQL account store. Enable with:
+  #   docker compose --profile postgres up -d --build
+  # and set account_db_url in config.toml accordingly.
+  postgres:
+    image: postgres:17-alpine
+    container_name: oka-postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-oka_accounts}
+      - POSTGRES_USER=${POSTGRES_USER:-oka}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env when using --profile postgres}
+    volumes:
+      - oka_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-oka} -d $${POSTGRES_DB:-oka_accounts}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  oka_pgdata:

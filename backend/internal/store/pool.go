@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/wuonhai/oka/internal/governor"
 	"github.com/wuonhai/oka/internal/protocol"
 	"github.com/wuonhai/oka/internal/vault"
 )
@@ -87,6 +88,10 @@ func MergeModelState(
 		keys[k] = v
 	}
 
+	startupHasFaux := slices.ContainsFunc(startupProvs, func(p protocol.ModelProviderConfig) bool {
+		return p.ID == "faux" || strings.EqualFold(p.API, "faux")
+	})
+
 	var provs []protocol.ModelProviderConfig
 	for _, p := range startupProvs {
 		if !slices.Contains(deletedProvs, p.ID) {
@@ -96,6 +101,9 @@ func MergeModelState(
 		}
 	}
 	for _, saved := range persistedProvs {
+		if !startupHasFaux && (saved.ID == "faux" || strings.EqualFold(saved.API, "faux")) {
+			continue
+		}
 		idx := slices.IndexFunc(provs, func(p protocol.ModelProviderConfig) bool { return p.ID == saved.ID })
 		if idx >= 0 {
 			provs[idx] = saved
@@ -111,6 +119,26 @@ func MergeModelState(
 	if persistedRouting != nil && persistedRouting.Primary.ProviderID != "" {
 		routing = persistedRouting.Normalized()
 	}
+	if !startupHasFaux {
+		if routing.Primary.ProviderID == "faux" {
+			routing.Primary = protocol.ModelRef{}
+		}
+		if routing.Planner != nil && routing.Planner.ProviderID == "faux" {
+			routing.Planner = nil
+		}
+		if routing.Executor != nil && routing.Executor.ProviderID == "faux" {
+			routing.Executor = nil
+		}
+		if routing.Primary.ProviderID == "" {
+			for _, p := range provs {
+				if p.Enabled && p.HasKey && p.ID != "faux" && len(p.Models) > 0 {
+					routing.Primary = protocol.ModelRef{ProviderID: p.ID, ModelID: p.Models[0].ID}
+					break
+				}
+			}
+		}
+		routing = routing.Normalized()
+	}
 	return ServerModelState{
 		Providers:        provs,
 		ProviderKeys:     keys,
@@ -120,6 +148,7 @@ func MergeModelState(
 }
 
 type Tenant struct {
+	Slots       *governor.WorkerSlots
 	WorkspaceID string
 	Dir         string
 	UploadsDir  string
@@ -459,7 +488,10 @@ func (p *Pool) openTenantFromDisk(wsID string) (*Tenant, error) {
 	_, _ = GetMetaJSON(db, MetaOwnerAccountID, &ownerAccID)
 	ring := p.Hub.GetOrCreate(wsID, lastSeq)
 
+	policy := governor.DefaultPolicy()
+	_, _ = GetMetaJSON(db, MetaGovernorPolicy, &policy)
 	t := &Tenant{
+		Slots:       governor.NewWorkerSlots(policy.MaxConcurrentTickets),
 		WorkspaceID: wsID,
 		Dir:         dir,
 		UploadsDir:  upDir,

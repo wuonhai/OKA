@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/wuonhai/oka/internal/docs"
 	"github.com/wuonhai/oka/internal/extensions"
@@ -438,7 +439,10 @@ func (e *Engine) BuildWireContext(t *store.Tenant, threadID, latestUserPrompt st
 		sum := sha256.Sum256(hBytes)
 		var tok uint64
 		for _, m := range built {
-			tok += uint64(len(m.Content)/4 + len(m.ReasoningContent)/4 + 4)
+			tok += uint64((len(m.Content)+len(m.ReasoningContent)+len(m.ToolCallID))/4 + 4)
+			for _, call := range m.ToolCalls {
+				tok += uint64((len(call.Name)+len(call.Arguments)+len(call.ID))/4 + 4)
+			}
 		}
 		skillBase, skillDelta := e.resolveSkillReminderSections(t, threadID, disabledJSON)
 		base = prefixCacheEntry{
@@ -479,6 +483,61 @@ func (e *Engine) BuildWireContext(t *store.Tenant, threadID, latestUserPrompt st
 		out = append(out, llm.ChatTurnMessage{Role: "user", Content: reminder})
 	}
 	return out, base.prefixHash, cacheHit, base.estTokens + uint64(len(reminder)/4)
+}
+
+// Keep a bounded rolling summary. Never inject raw tool output, arguments,
+// or credentials into a system message. The call ID points to the original log.
+func summarizeEntries(previous string, entries []TurnEntry) string {
+	const budget = 2400
+	lines := strings.Split(strings.TrimSpace(previous), "\n")
+	names := make(map[string]string)
+	for _, en := range entries {
+		for _, c := range en.ToolCalls {
+			names[c.ID] = c.Name
+		}
+		if en.Role == "tool" {
+			name := names[en.ToolCallID]
+			if name == "" {
+				continue
+			}
+			status := "returned"
+			if strings.HasPrefix(en.Content, "error:") || strings.HasPrefix(en.Content, "approval ") || strings.HasPrefix(en.Content, "interrupted:") {
+				status = "failed"
+			}
+			lines = append(lines, fmt.Sprintf("- [tool] %s %s #%d", truncateRunes(name, 64), status, en.Seq))
+			continue
+		}
+		snip := strings.Join(strings.Fields(en.Content), " ")
+		if snip != "" {
+			lines = append(lines, fmt.Sprintf("- [%s] %s", en.Role, truncateRunes(snip, 120)))
+		}
+	}
+	// Reserve at least half the budget for the user's own words when
+	// many calls or assistant messages would otherwise erase corrections.
+	keep := make([]bool, len(lines))
+	used, other := 0, 0
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := lines[i]
+		n := utf8.RuneCountInString(l) + 1
+		if n+used > budget || l == "" {
+			continue
+		}
+		if !strings.HasPrefix(l, "- [user]") {
+			if other+n > budget/2 {
+				continue
+			}
+			other += n
+		}
+		used += n
+		keep[i] = true
+	}
+	out := lines[:0]
+	for i, line := range lines {
+		if keep[i] {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // CompactThread performs non-destructive L2/L3 compaction: NEVER deletes rows
@@ -542,34 +601,12 @@ func CompactThreadWithOptions(t *store.Tenant, threadID string, force bool, cach
 		}
 	}
 
-	// Build concise L3 summary incorporating previous summary + cut entries
-	var sb strings.Builder
-	if strings.TrimSpace(cs.SummaryText) != "" {
-		sb.WriteString(strings.TrimSpace(cs.SummaryText))
-		sb.WriteString("\n")
-	}
-	for _, en := range entries[:cutIdx] {
-		if en.Role == "tool" {
-			continue
-		}
-		snip := strings.Join(strings.Fields(en.Content), " ")
-		r := []rune(snip)
-		if len(r) > 120 {
-			snip = string(r[:120]) + "…"
-		}
-		if snip != "" {
-			fmt.Fprintf(&sb, "- [%s] %s\n", en.Role, snip)
-		}
-		if len([]rune(sb.String())) > 2400 {
-			break
-		}
-	}
-
+	summary := summarizeEntries(cs.SummaryText, entries[:cutIdx])
 	newHead := entries[cutIdx-1].Seq
 	nextCS := CompactionState{
 		ThreadID:         threadID,
 		ActiveHeadSeq:    newHead,
-		SummaryText:      strings.TrimSpace(sb.String()),
+		SummaryText:      summary,
 		CompactedAt:      store.NowMs(),
 		CooldownUntilSeq: lastSeq + CompactionCooldownDelta,
 	}
@@ -586,7 +623,7 @@ func CompactThreadWithOptions(t *store.Tenant, threadID string, force bool, cach
 		Role:      protocol.RoleMsgSystem,
 		Status:    protocol.StatusComplete,
 		CreatedAt: store.NowMs(),
-		Blocks:    []protocol.MessageBlock{{Type: "text", Markdown: fmt.Sprintf("已无损压缩早期 %d 条上下文记录（原始聊天记录保留完整）。", cutIdx)}},
+		Blocks:    []protocol.MessageBlock{{Type: "text", Markdown: fmt.Sprintf("已整理早期 %d 条上下文记录（原始聊天记录保留完整）。", cutIdx)}},
 		ThreadID:  &threadID,
 	}
 	_ = SaveMessage(t, sumMsg)

@@ -48,18 +48,16 @@ func TestConfigLocationPriority(t *testing.T) {
 			t.Fatalf("got bind %q data %q, expected %q %q", got.Bind, got.DataDir, bind, data)
 		}
 	}
-	check("", DefaultBind, DefaultDataDir)
-	writeConfig(t, "config.toml", `bind = "legacy"`)
-	check("", "legacy", DefaultDataDir)
-	writeConfig(t, filepath.Join(dir, "config.toml"), `bind = "home"`)
-	check("", "home", filepath.Join(dir, "data"))
-	check("~/.oka/config.toml", "home", filepath.Join(dir, "data"))
-	writeConfig(t, filepath.Join(dir, "custom.toml"), `bind = "env"`)
+	defaultData := filepath.Join(dir, "data")
+	check("", DefaultBind, defaultData)
+	writeConfig(t, "config.toml", `bind = "ignored"`)
+	writeConfig(t, filepath.Join(dir, "custom.toml"), `bind = "explicit"`)
 	t.Setenv("OKA_CONFIG", "~/.oka/custom.toml")
-	check("", "env", DefaultDataDir)
-	check("config.toml", "legacy", DefaultDataDir)
-	t.Setenv("OKA_CONFIG", "missing.toml")
-	if _, err := Load(""); err == nil {
+	check("", DefaultBind, defaultData)
+	writeConfig(t, filepath.Join(dir, "config.toml"), `bind = "home"`)
+	check("", "home", defaultData)
+	check("~/.oka/custom.toml", "explicit", defaultData)
+	if _, err := Load("missing.toml"); err == nil {
 		t.Fatal("missing explicitly selected file fell back to another config")
 	}
 }

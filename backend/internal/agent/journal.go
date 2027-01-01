@@ -38,6 +38,7 @@ const StaticSystemPrompt = `你是 OKA，一名高效、简洁、可靠的个人
 - web_search：联网搜索公开实时信息（无需 API Key）。
 - web_fetch：读取公网 HTTP(S) 网页正文。
 - inspect_document：读取上传附件（upload_id）或工作区文档；PDF 按页分页（0-based offset，默认 5 页，支持 [Page N] 全文检索）、PPTX 按幻灯片分页与 [Slide N] 检索、DOCX 支持表格/标题/页眉脚注与按行分页、XLSX 支持全工作表流式检索（无 200 行截断），CSV/MD/TXT 支持流式检索与分页。
+- 结果先给简明结论，适合对比的数据可附标准 Markdown 表格，写清列名和单位。不要输出界面代码、图表协议或控件 JSON，展示由客户端处理。
 - create_office_doc：生成并发布 md/txt/csv/xlsx/docx/pdf 文档到资源库与聊天卡片。
 - publish_artifact：将工作区已有文件发布到资源库与聊天卡片。
 - run_script：在隔离沙箱内安全运行 JavaScript / Python / Shell 脚本。
@@ -47,7 +48,7 @@ const StaticSystemPrompt = `你是 OKA，一名高效、简洁、可靠的个人
 
 func ClassifyToolSafety(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "read", "ls", "find", "grep", "inspect_document", "read_skill", "web_search", "web_fetch":
+	case "read", "ls", "find", "grep", "inspect_document", "inspect_documents", "read_skill", "web_search", "web_fetch":
 		return SafetySafe
 	default:
 		return SafetyUnsafeExternal
@@ -56,7 +57,7 @@ func ClassifyToolSafety(name string) string {
 
 func IsSideEffectTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "shell", "run_script", "write", "edit", "call_connector":
+	case "shell", "run_script", "write", "edit", "call_connector", "send_im_message":
 		return true
 	default:
 		return false
@@ -173,7 +174,7 @@ func DoesToolModifyFiles(name, argsJSON string) bool {
 	case "write", "edit":
 		return true
 	case "web_search", "web_fetch", "read", "ls", "find", "grep",
-		"inspect_document", "read_skill", "manage_todo", "manage_schedule",
+		"inspect_document", "inspect_documents", "read_skill", "manage_todo", "manage_schedule",
 		"create_office_doc", "publish_artifact":
 		return false
 	case "shell", "bash", "run_script":

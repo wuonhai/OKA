@@ -49,6 +49,18 @@ func TestSandboxEnvApprovalStatusAndRuntime(t *testing.T) {
 		t.Fatalf("unexpected sandbox status: %+v", st)
 	}
 
+	// Verify buildBwrapArgs includes user namespace flag and Debian /etc bindings
+	bArgs := buildBwrapArgs(dir, protocol.SandboxPolicy{Backend: "bwrap", DenyNetwork: true}, []string{"PATH=/usr/bin"}, "sh", []string{"-c", "true"})
+	bJoined := strings.Join(bArgs, " ")
+	if !strings.Contains(bJoined, "--unshare-user") {
+		t.Fatalf("expected --unshare-user or --unshare-user-try in bwrap args: %s", bJoined)
+	}
+	for _, want := range []string{"/etc/alternatives", "/etc/ca-certificates.conf", "--unshare-net"} {
+		if !strings.Contains(bJoined, want) {
+			t.Fatalf("expected %s in bwrap args: %s", want, bJoined)
+		}
+	}
+
 	// 4. Live self-test with DenyNetwork=true (uses node if available)
 	polDeny := protocol.SandboxPolicy{Backend: "auto", DenyNetwork: true, ApprovalMode: "ask_unsafe"}
 	res := RunSandboxSelfTest(context.Background(), dir, polDeny)

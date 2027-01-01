@@ -172,6 +172,7 @@ type BootstrapResponse struct {
 	ModelConfigLocked bool               `json:"modelConfigLocked,omitempty"`
 	Quota             *AccountQuotaView  `json:"quota,omitempty"`
 	EmbedEnabled      bool               `json:"embedEnabled,omitempty"`
+	DebugMode         bool               `json:"debugMode,omitempty"`
 }
 
 type ModelOption struct {
@@ -667,6 +668,7 @@ type SheetPreviewPage struct {
 	Rows       [][]string `json:"rows"`
 	Offset     int        `json:"offset"`
 	TotalRows  int        `json:"totalRows"`
+	HasMore    bool       `json:"hasMore,omitempty"`
 }
 
 type PreviewSheet struct {

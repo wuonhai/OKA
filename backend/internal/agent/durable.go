@@ -69,6 +69,7 @@ type Engine struct {
 	LLM            *llm.Client
 	Accounts       auth.AccountStore
 	SystemPrompt   string
+	AllowFaux      bool
 	ExtraTools     []llm.ToolSpec
 	RunExtraTool   ToolHandler
 	OnDecisionOpen func(t *store.Tenant, sourceChannel string, d protocol.DecisionCard)
@@ -80,10 +81,10 @@ type Engine struct {
 
 	runSeq            atomic.Uint64
 	mu                sync.Mutex
-	runs              map[string]*activeRun                         // key: workspaceID:threadID
-	sessionGrants     map[string]bool                               // key: workspaceID:threadID:scope
+	runs              map[string]*activeRun                            // key: workspaceID:threadID
+	sessionGrants     map[string]bool                                  // key: workspaceID:threadID:scope
 	declaredSkills    map[string]map[string]extensions.SkillPromptMeta // key: workspaceID:threadID
-	declaredSkillBase map[string]string                             // key: workspaceID:threadID
+	declaredSkillBase map[string]string                                // key: workspaceID:threadID
 
 	taskWaitMu sync.Mutex
 	taskWait   map[string]chan struct{} // taskID -> closed on completion
@@ -298,7 +299,7 @@ func (e *Engine) Cancel(threadKey string) bool {
 //     reconciled so no dead spinners remain after crash/restart.
 func (e *Engine) RecoverTenant(ctx context.Context, t *store.Tenant) (int, error) {
 	_ = ctx
-	rows, err := t.DB.Query(`SELECT task_id, thread_id, title FROM tasks WHERE state = 'running'`)
+	rows, err := t.DB.Query(`SELECT task_id, thread_id, title FROM tasks WHERE state IN ('running', 'queued')`)
 	if err != nil {
 		return 0, err
 	}
@@ -639,6 +640,9 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 		TaskID:    &task.TaskID,
 		ThreadID:  &thrCopy,
 	}
+	if sourceChannel != "" {
+		asstMsg.SourceChannel = &sourceChannel
+	}
 
 	var totals turnUsageTotals
 	settled := false
@@ -677,6 +681,52 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 		}
 		settleOnce("")
 	}()
+
+	// Serialize each conversation separately, then admit work within this
+	// tenant. Waiting on an approval must not occupy an execution slot.
+	auto := sourceChannel == "schedule"
+	held := false
+	release := func() {
+		if !held {
+			return
+		}
+		held = false
+		if auto {
+			t.Slots.ReleaseAuto()
+		} else {
+			t.Slots.ReleaseHuman()
+		}
+	}
+	defer release()
+	acquire := func() error {
+		if t.Slots == nil {
+			return nil
+		}
+		if auto {
+			held = t.Slots.AcquireAuto()
+		} else {
+			held = t.Slots.AcquireHuman()
+		}
+		if !held {
+			task.State, task.StepLabel, task.UpdatedAt = protocol.TaskQueued, "queued", store.NowMs()
+			_ = SaveTask(t, threadID, task)
+			_, _ = t.Ring.PublishDurable(t.DB, "task.progress", map[string]any{"task": task})
+			if err := t.Slots.Wait(ctx, auto); err != nil {
+				return err
+			}
+			held = true
+			task.State, task.StepLabel, task.UpdatedAt = protocol.TaskRunning, "thinking", store.NowMs()
+			_ = SaveTask(t, threadID, task)
+			_, _ = t.Ring.PublishDurable(t.DB, "task.progress", map[string]any{"task": task})
+		}
+		return ctx.Err()
+	}
+	if err := acquire(); err != nil {
+		task.State, task.StepLabel, task.UpdatedAt = protocol.TaskCanceled, "stopped", store.NowMs()
+		_ = SaveTask(t, threadID, task)
+		_, _ = t.Ring.PublishDurable(t.DB, "task.progress", map[string]any{"task": task})
+		return
+	}
 
 	// Publish initial streaming message BEFORE calling LLM
 	_ = SaveMessage(t, asstMsg)
@@ -767,6 +817,10 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 		}
 	}
 
+	// The catalog and its order are fixed for this turn. Authorize each call at execution.
+	turnTools := e.allTools(routing)
+	catalogBytes, _ := json.Marshal(turnTools)
+	catalogTokens := uint64(len(catalogBytes) / 4)
 	completedCleanly := false
 	for step := 0; step < MaxToolSteps; step++ {
 		if ctx.Err() != nil {
@@ -787,10 +841,41 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 			}
 		}
 
+		activeRef := planner
+		if useExec {
+			activeRef = executor
+		}
+		prov, apiKey := resolveProvider(modelState, activeRef.ProviderID, e.AllowFaux)
+		if prov.ID == "" {
+			asstMsg.Status = protocol.StatusError
+			textBuf.WriteString("尚未配置可用模型，请前往「设置 → 模型中心」添加模型供应商与 API Key 后再试。")
+			task.State = protocol.TaskFailed
+			task.StepLabel = "no_model_configured"
+			completedCleanly = true
+			break
+		}
+		modelID := activeRef.ModelID
+		if modelID == "" && len(prov.Models) > 0 {
+			modelID = prov.Models[0].ID
+		}
+		if modelID == "" && (e.AllowFaux || prov.ID == "faux") {
+			modelID = "faux-1"
+		}
+		activeModelID = modelID
+
 		history, _, _, estTokens := e.BuildWireContext(t, threadID, prompt)
 		// Auto non-destructive compaction when approaching configured threshold
 		if cfg := t.GetCompaction(); cfg.AutoCompactPercent > 0 {
-			const ctxWindow uint64 = 128_000
+			ctxWindow := uint64(128_000)
+			for _, model := range prov.Models {
+				if model.ID == modelID && model.ContextWindow > 0 {
+					ctxWindow = uint64(model.ContextWindow)
+					break
+				}
+			}
+			if !forceSynthesisOnly {
+				estTokens += catalogTokens
+			}
 			if estTokens*100 >= ctxWindow*uint64(cfg.AutoCompactPercent) {
 				if n, _ := CompactThreadWithOptions(t, threadID, false, e.prefixCache); n > 0 {
 					e.ResetDeclaredSkills(t.WorkspaceID, threadID)
@@ -804,23 +889,9 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 			appendVisionUnsupportedNote(history)
 		}
 
-		activeRef := planner
-		if useExec {
-			activeRef = executor
-		}
-		prov, apiKey := resolveProvider(modelState, activeRef.ProviderID)
-		modelID := activeRef.ModelID
-		if modelID == "" && len(prov.Models) > 0 {
-			modelID = prov.Models[0].ID
-		}
-		if modelID == "" {
-			modelID = "faux-1"
-		}
-		activeModelID = modelID
-
 		var reqTools []llm.ToolSpec
 		if !forceSynthesisOnly {
-			reqTools = e.allTools(routing)
+			reqTools = turnTools
 		}
 
 		var stepText, stepThink strings.Builder
@@ -1034,7 +1105,7 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 							toolBlock = append(toolBlock, protocol.MessageBlock{Type: "decision_ref", DecisionID: decID})
 							syncStreamingBlocks()
 						}
-						if blocked, gateErr := e.enforceTaintAndApproval(ctx, t, threadID, sourceChannel, &task, tc, taintUntrustedInput, taintSensitiveRead, appendDecBlock); gateErr != nil {
+						if blocked, gateErr := e.enforceTaintAndApproval(ctx, t, threadID, sourceChannel, &task, tc, taintUntrustedInput, taintSensitiveRead, appendDecBlock, release, acquire); gateErr != nil {
 							resText = "approval denied: " + gateErr.Error()
 							tcErr = gateErr
 							allHealthy = false
@@ -1053,7 +1124,7 @@ func (e *Engine) runTurn(ctx context.Context, t *store.Tenant, accountID, resID,
 								resText = SpillToolOutput(t.Dir, resText)
 								// Update turn taint tracking
 								switch strings.ToLower(tc.Name) {
-								case "web_search", "web_fetch", "inspect_document":
+								case "web_search", "web_fetch", "inspect_document", "inspect_documents":
 									taintUntrustedInput = true
 								}
 								if strings.ToLower(tc.Name) == "read" || strings.ToLower(tc.Name) == "inspect_document" {
@@ -1186,6 +1257,7 @@ func (e *Engine) enforceTaintAndApproval(
 	tc llm.ToolCall,
 	taintUntrusted, taintSensitive bool,
 	appendDecisionBlock func(decID string),
+	release func(), acquire func() error,
 ) (rejected bool, err error) {
 	pol := t.GetSandbox()
 	mode := strings.ToLower(strings.TrimSpace(pol.ApprovalMode))
@@ -1200,6 +1272,24 @@ func (e *Engine) enforceTaintAndApproval(
 	sessionOptLabel := "本次对话允许（推荐）"
 	reason := ""
 	title := "请求修改文件"
+
+	// A proactive outbound message always has a fresh recipient and content.
+	// An approval for a local write or a previous message never authorizes it.
+	if name == "send_im_message" && !allowAll {
+		needsApproval = true
+		allowSessionOpt = false
+		title = "请求发送即时消息"
+		args, _ := parseToolArgs(tc.Arguments)
+		provider, _ := args["provider"].(string)
+		body, _ := args["text"].(string)
+		if provider == "" {
+			provider = "当前连接的渠道"
+		}
+		reason = "发送到 " + provider + "\n" + body
+		if file, _ := args["filePath"].(string); file != "" {
+			reason += "\n文件：" + filepath.Base(file)
+		}
+	}
 
 	// 1. Fine-grained MCP / Connector method policy (PermDeny ALWAYS blocks, even in auto_allow!)
 	if name == "call_connector" {
@@ -1348,6 +1438,7 @@ func (e *Engine) enforceTaintAndApproval(
 		 VALUES (?, ?, ?, 'approval', 'pending', ?, ?, 'high', 0, ?, ?)`,
 		decID, task.TaskID, threadID, title, body, string(oj), now,
 	)
+	release()
 	task.State = protocol.TaskWaitingDecision
 	task.StepLabel = "waiting_approval"
 	task.UpdatedAt = now
@@ -1370,6 +1461,9 @@ func (e *Engine) enforceTaintAndApproval(
 	defer timer.Stop()
 	select {
 	case res := <-waitCh:
+		if err := acquire(); err != nil {
+			return true, err
+		}
 		if res.GrantSession && allowSessionOpt && grantScope != "" {
 			e.grantSessionScope(t.WorkspaceID, threadID, grantScope)
 		}
@@ -1383,6 +1477,9 @@ func (e *Engine) enforceTaintAndApproval(
 		return false, nil
 	case <-timer.C:
 		_, _ = t.DB.Exec(`UPDATE decisions SET status='expired', resolution_label='已超时' WHERE decision_id=? AND status='pending'`, decID)
+		if err := acquire(); err != nil {
+			return true, err
+		}
 		task.State = protocol.TaskRunning
 		task.StepLabel = "approval_expired"
 		task.UpdatedAt = store.NowMs()
@@ -1397,10 +1494,16 @@ func (e *Engine) enforceTaintAndApproval(
 // allTools returns tools in fixed deterministic order for KV-Cache prefix stability.
 func (e *Engine) allTools(routing protocol.ModelRoutingConfig) []llm.ToolSpec {
 	base := []llm.ToolSpec{
-		{Name: "create_office_doc", Description: "Create and publish a document (md, txt, csv, xlsx, docx, pdf) to the artifact library and chat card", Parameters: map[string]any{"type": "object", "properties": map[string]any{"format": map[string]any{"type": "string", "enum": []string{"md", "txt", "csv", "xlsx", "docx", "pdf"}}, "filename": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}, "content": map[string]any{"type": "string"}, "headers": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "rows": map[string]any{"type": "array", "items": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}}, "required": []string{"format", "filename", "title"}}},
+		{Name: "create_office_doc", Description: "Publish a new md, txt, csv, xlsx, docx or pdf without overwriting originals. Use headers and rows for a native table in DOCX, XLSX or CSV.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"format": map[string]any{"type": "string", "enum": []string{"md", "txt", "csv", "xlsx", "docx", "pdf"}}, "filename": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}, "content": map[string]any{"type": "string"}, "headers": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "rows": map[string]any{"type": "array", "items": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}}, "required": []string{"format", "filename", "title"}}},
 		{Name: "edit", Description: "Apply atomic edits to a file", Parameters: map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}, "edits": map[string]any{"type": "array"}}, "required": []string{"path", "edits"}}},
 		{Name: "find", Description: "Find files by substring or glob", Parameters: map[string]any{"type": "object", "properties": map[string]any{"pattern": map[string]any{"type": "string"}}, "required": []string{}}},
 		{Name: "grep", Description: "Search file contents", Parameters: map[string]any{"type": "object", "properties": map[string]any{"pattern": map[string]any{"type": "string"}}, "required": []string{"pattern"}}},
+		{Name: "inspect_documents", Description: "Read the same query or short preview across 2–8 current-workspace uploads in one call. Results are bounded excerpts, never totals. Use inspect_document for one file, precise ranges and pagination.", Parameters: map[string]any{
+			"type": "object", "properties": map[string]any{
+				"upload_ids": map[string]any{"type": "array", "minItems": 2, "maxItems": 8, "items": map[string]any{"type": "string"}},
+				"query":      map[string]any{"type": "string"},
+			}, "required": []string{"upload_ids"}, "additionalProperties": false,
+		}},
 		{Name: "inspect_document", Description: "Inspect an uploaded attachment (by upload_id) or workspace/artifact file. PDF supports 0-based page pagination (default limit=5, max 15) and full-document [Page N] query search; PPTX supports natural-order slide pagination and [Slide N] search; DOCX parses tables/headings/headers/footnotes with line pagination; XLSX streams ALL sheets and ALL rows (up to 100k) on query search; CSV/MD/TXT support streaming query search and line/row pagination.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"upload_id_or_path": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"}, "sheet_index": map[string]any{"type": "integer"}, "offset": map[string]any{"type": "integer"}, "limit": map[string]any{"type": "integer"}}, "required": []string{"upload_id_or_path"}}},
 		{Name: "ls", Description: "List directory entries", Parameters: map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}, "required": []string{}}},
 		{Name: "publish_artifact", Description: "Publish an existing workspace file to the artifact library and attach an artifact card in chat", Parameters: map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}}, "required": []string{"path"}}},
@@ -1506,6 +1609,9 @@ func (e *Engine) execToolWithContext(
 	case "web_search":
 		txt, err := tools.WebSearch(ctx, str("query"), intArg("max_results", 6), t.GetSandbox())
 		return txt, nil, err
+	case "inspect_documents":
+		result, err := inspectUploads(ctx, t, argsJSON)
+		return result, nil, err
 	case "inspect_document":
 		rawLimit := 0
 		if v, ok := args["limit"].(float64); ok {
@@ -1653,6 +1759,9 @@ func inspectDocument(t *store.Tenant, ref, query string, sheetIdx, offset, limit
 				fullPath = filepath.Clean(filepath.Join(t.Dir, rel))
 			}
 		} else {
+			if tools.IsSensitivePath(ref) {
+				return "", errors.New("protected file cannot be previewed")
+			}
 			safe, err := tools.ResolveSafePath(t.Dir, ref)
 			if err != nil {
 				return "", err
@@ -1679,12 +1788,12 @@ func inspectDocument(t *store.Tenant, ref, query string, sheetIdx, offset, limit
 		}
 		return docs.ReadPPTXSlideRange(fullPath, offset, pptxLim)
 	}
-	if ext == ".docx" {
+	if ext == ".docx" || ext == ".doc" {
 		docLim := limit
 		if docLim <= 0 || docLim > 400 {
 			docLim = 80
 		}
-		return docs.ReadDOCXLineRange(fullPath, offset, docLim)
+		return docs.ReadWordLineRange(fullPath, ext, offset, docLim)
 	}
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -1792,7 +1901,7 @@ func createOfficeDocTool(
 		}
 	case "docx":
 		mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-		if err := docs.WriteSimpleDOCX(fullPath, title, content); err != nil {
+		if err := docs.WriteDOCXReport(fullPath, title, content, headers, rows); err != nil {
 			return "", nil, err
 		}
 	case "pdf":
@@ -1958,7 +2067,7 @@ func toStringMatrix(v any) [][]string {
 	return out
 }
 
-func resolveProvider(s store.ServerModelState, providerID string) (protocol.ModelProviderConfig, string) {
+func resolveProvider(s store.ServerModelState, providerID string, allowFaux bool) (protocol.ModelProviderConfig, string) {
 	for _, p := range s.Providers {
 		if p.ID == providerID && p.Enabled {
 			return p, s.ProviderKeys[p.ID]
@@ -1969,7 +2078,15 @@ func resolveProvider(s store.ServerModelState, providerID string) (protocol.Mode
 			return p, s.ProviderKeys[p.ID]
 		}
 	}
-	return protocol.ModelProviderConfig{ID: "faux", Name: "Faux Local", API: "faux", HasKey: true, Enabled: true, Models: []protocol.ModelOption{{ID: "faux-1", Label: "Faux", ContextWindow: 128000}}}, ""
+	for _, p := range s.Providers {
+		if p.Enabled && (p.ID == "faux" || strings.EqualFold(p.API, "faux")) {
+			return p, s.ProviderKeys[p.ID]
+		}
+	}
+	if allowFaux {
+		return protocol.ModelProviderConfig{ID: "faux", Name: "Faux Local", API: "faux", HasKey: true, Enabled: true, Models: []protocol.ModelOption{{ID: "faux-1", Label: "Faux", ContextWindow: 128000}}}, ""
+	}
+	return protocol.ModelProviderConfig{}, ""
 }
 
 // ---------- Persistence Helpers ----------

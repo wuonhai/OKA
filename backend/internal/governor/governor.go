@@ -6,6 +6,7 @@
 package governor
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -291,10 +292,86 @@ func FailOutboxBackoff(tx Tx, id, nowMs int64, attempts int) error {
 // automated (Track B) work may occupy at most baseLimit slots, while human
 // interactive (Track A) work receives +1 reserved priority slot (baseLimit+1).
 type WorkerSlots struct {
-	mu         sync.Mutex
-	baseLimit  int
-	autoUsed   int
-	humanUsed  int
+	mu        sync.Mutex
+	baseLimit int
+	autoUsed  int
+	humanUsed int
+	waiters   []*slotWaiter
+}
+
+type slotWaiter struct {
+	auto  bool
+	ready chan struct{}
+}
+
+func (ws *WorkerSlots) SetLimit(n int) {
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	ws.baseLimit = max(n, 1)
+	ws.dispatchLocked()
+}
+
+func (ws *WorkerSlots) tryLocked(auto bool) bool {
+	if ws.autoUsed+ws.humanUsed >= ws.baseLimit+1 || (auto && ws.autoUsed >= ws.baseLimit) {
+		return false
+	}
+	if auto {
+		ws.autoUsed++
+	} else {
+		ws.humanUsed++
+	}
+	return true
+}
+
+// FIFO within each class. A blocked background job may not consume the
+// reserved interactive slot or prevent a later human request from using it.
+func (ws *WorkerSlots) dispatchLocked() {
+	for i := 0; i < len(ws.waiters); {
+		w := ws.waiters[i]
+		if !ws.tryLocked(w.auto) {
+			if ws.autoUsed+ws.humanUsed >= ws.baseLimit+1 {
+				return
+			}
+			i++
+			continue
+		}
+		ws.waiters = slices.Delete(ws.waiters, i, i+1)
+		close(w.ready)
+	}
+}
+
+// Wait is cancelable even when a task is canceled at the instant of admission.
+func (ws *WorkerSlots) Wait(ctx context.Context, auto bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ws.mu.Lock()
+	if ws.tryLocked(auto) {
+		ws.mu.Unlock()
+		return nil
+	}
+	w := &slotWaiter{auto: auto, ready: make(chan struct{})}
+	ws.waiters = append(ws.waiters, w)
+	ws.mu.Unlock()
+	select {
+	case <-w.ready:
+		return nil
+	case <-ctx.Done():
+		ws.mu.Lock()
+		if i := slices.Index(ws.waiters, w); i >= 0 {
+			ws.waiters = slices.Delete(ws.waiters, i, i+1)
+		} else {
+			// dispatchLocked already transferred the slot to this waiter.
+			if auto {
+				ws.autoUsed--
+			} else {
+				ws.humanUsed--
+			}
+			ws.dispatchLocked()
+		}
+		ws.mu.Unlock()
+		return ctx.Err()
+	}
 }
 
 var ErrSlotsBusy = errors.New("governor worker slots saturated")
@@ -309,17 +386,14 @@ func NewWorkerSlots(baseLimit int) *WorkerSlots {
 func (ws *WorkerSlots) AcquireAuto() bool {
 	ws.mu.Lock()
 	defer ws.mu.Unlock()
-	if ws.autoUsed >= ws.baseLimit {
-		return false
-	}
-	ws.autoUsed++
-	return true
+	return ws.tryLocked(true)
 }
 
 func (ws *WorkerSlots) ReleaseAuto() {
 	ws.mu.Lock()
 	if ws.autoUsed > 0 {
 		ws.autoUsed--
+		ws.dispatchLocked()
 	}
 	ws.mu.Unlock()
 }
@@ -327,17 +401,14 @@ func (ws *WorkerSlots) ReleaseAuto() {
 func (ws *WorkerSlots) AcquireHuman() bool {
 	ws.mu.Lock()
 	defer ws.mu.Unlock()
-	if ws.autoUsed+ws.humanUsed >= ws.baseLimit+1 {
-		return false
-	}
-	ws.humanUsed++
-	return true
+	return ws.tryLocked(false)
 }
 
 func (ws *WorkerSlots) ReleaseHuman() {
 	ws.mu.Lock()
 	if ws.humanUsed > 0 {
 		ws.humanUsed--
+		ws.dispatchLocked()
 	}
 	ws.mu.Unlock()
 }

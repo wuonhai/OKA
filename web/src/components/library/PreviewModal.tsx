@@ -40,9 +40,11 @@ export function PreviewModal({
   const [pdfPageInput, setPdfPageInput] = useState("1");
   const [pdfJumpRequest, setPdfJumpRequest] = useState<{ page: number; seq: number } | null>(null);
   const jumpSeqRef = useRef(0);
+  const sheetRequest = useRef(0);
 
   useEffect(() => {
     const hasPdf = Boolean(data.pdfUrl && isSafeResourceUrl(data.pdfUrl, false));
+    setSheetLoading(false);
     setPreview(data);
     setSheetIdx(data.sheet?.sheetIndex ?? 0);
     setSheetOffset(data.sheet?.offset ?? 0);
@@ -54,7 +56,8 @@ export function PreviewModal({
     setPdfCurrentPage(1);
     setPdfPageInput("1");
     setPdfJumpRequest(null);
-  }, [data]);
+    return () => { sheetRequest.current++; };
+  }, [data, artifact.id]);
 
   const fileName = preview.title || artifact.title || "";
   const isDocx = /\.(docx?|doc)$/i.test(fileName);
@@ -62,7 +65,7 @@ export function PreviewModal({
   const hasSafePdfUrl = Boolean(preview.pdfUrl && isSafeResourceUrl(preview.pdfUrl, false));
   const sheetNamesFromPayload = preview.sheet?.sheetNames ?? preview.sheetNames ?? [];
   const sheets = preview.sheets?.length ? preview.sheets : preview.sheet ? [preview.sheet] : [];
-  const activeSheet = preview.sheets?.length ? preview.sheets[sheetIdx] : preview.sheet;
+  const activeSheet = preview.sheet ?? sheets[sheetIdx];
   const pages = preview.pages ?? [];
   const activePage = pages[pageIdx];
   const mdContent = preview.markdown ?? preview.text;
@@ -143,14 +146,18 @@ export function PreviewModal({
 
   const totalRows = preview.sheet?.totalRows ?? activeSheet?.rows?.length ?? 0;
   const loadedRows = activeSheet?.rows?.length ?? 0;
-  const colCount = activeSheet?.headers?.length ?? activeSheet?.rows?.[0]?.length ?? 0;
+  const colCount = (activeSheet?.rows ?? []).reduce((n, row) => Math.max(n, row.length), activeSheet?.headers?.length ?? 0);
   const lineCount =
     preview.text === undefined ? 0 : preview.text.length === 0 ? 0 : preview.text.split(/\r?\n/).length;
 
   const fetchSheetPage = async (idx: number, offset: number) => {
-    setSheetIdx(idx);
-    setSheetOffset(offset);
-    if (preview.sheets?.length && !sheetNamesFromPayload.length && offset === 0) return;
+    const request = ++sheetRequest.current;
+    if (!preview.sheet && preview.sheets?.[idx] && offset === 0) {
+      setSheetIdx(idx);
+      setSheetOffset(0);
+      setSheetLoading(false);
+      return;
+    }
     setSheetLoading(true);
     const ver = getConnectionVersion();
     try {
@@ -159,15 +166,18 @@ export function PreviewModal({
         offset,
         limit: SHEET_PAGE_SIZE,
       });
-      if (ver !== getConnectionVersion()) return;
-      if (res.ok && res.data) {
+      if (request !== sheetRequest.current || ver !== getConnectionVersion()) return;
+      if (res.ok && res.data && (res.data.sheet || res.data.sheets?.[idx])) {
+        setSheetIdx(res.data.sheet?.sheetIndex ?? idx);
         setPreview(res.data);
         setSheetOffset(res.data.sheet?.offset ?? offset);
-      } else if (!res.ok) {
-        showToast(res.error || "加载工作表失败");
+      } else {
+        showToast(res.ok ? "工作表不可用，请下载原件查看" : res.error || "加载工作表失败");
       }
+    } catch {
+      if (request === sheetRequest.current) showToast("加载工作表失败，请重试");
     } finally {
-      setSheetLoading(false);
+      if (request === sheetRequest.current) setSheetLoading(false);
     }
   };
 
@@ -176,9 +186,9 @@ export function PreviewModal({
       ? sheetNamesFromPayload
       : sheets.map((s, idx) => s.name || `工作表 ${idx + 1}`);
 
-  const canPaginateSheet = totalRows > SHEET_PAGE_SIZE || sheetOffset > 0;
   const hasPrevRows = sheetOffset > 0;
-  const hasNextRows = sheetOffset + loadedRows < totalRows;
+  const hasNextRows = loadedRows > 0 && (preview.sheet?.hasMore || sheetOffset + loadedRows < totalRows);
+  const canPaginateSheet = hasPrevRows || hasNextRows;
   const zoomSupported =
     preview.mode === "markdown" ||
     preview.mode === "text" ||
@@ -261,18 +271,19 @@ export function PreviewModal({
           <Pill
             testId="preview-copy"
             icon="copy"
-            label="复制全文"
+            label={activeSheet ? "复制当前页" : "复制全文"}
             disabled={!fullCopyText}
             onClick={() => {
               void navigator.clipboard?.writeText(fullCopyText);
-              showToast("已复制全文");
+              showToast(activeSheet ? "已复制当前页" : "已复制全文");
             }}
           />
           {preview.mode === "sheet_table" && activeSheet ? (
             <Pill
               testId="preview-export-csv"
               icon="table"
-              label="导出 CSV"
+              label="导出当前页 CSV"
+              disabled={sheetLoading}
               onClick={() =>
                 exportCsv(
                   activeSheet.name || tabLabels[sheetIdx] || fileName || "table",
@@ -322,6 +333,8 @@ export function PreviewModal({
             <button
               type="button"
               data-testid="pdf-mode-text"
+              disabled={!hasTextFallback}
+              title={!hasTextFallback ? "此文件无可用文本层" : undefined}
               onClick={() => setPdfMode("text")}
               className={cn(
                 "cursor-pointer rounded-full px-3 py-1 transition",
@@ -392,6 +405,7 @@ export function PreviewModal({
           showPdfVisual ? "p-0" : "p-5",
         )}
       >
+        {preview.reason && <p role="status" className="px-3 py-2 text-xs text-muted-foreground">{preview.reason}</p>}
         {showPdfVisual && preview.pdfUrl ? (
           <Suspense
             fallback={
@@ -442,17 +456,7 @@ export function PreviewModal({
             style={zoomPct !== 100 ? { fontSize: `${zoomPct}%` } : undefined}
             className="mx-auto w-full max-w-[740px] rounded-2xl border border-border bg-background px-8 py-7 shadow-sm"
           >
-            {preview.text
-              .split(/\r?\n{2,}/)
-              .filter((para) => para.length > 0)
-              .map((para, idx) => (
-                <p
-                  key={idx}
-                  className="mb-3 whitespace-pre-wrap break-words font-sans text-[14.5px] leading-[1.8] text-foreground last:mb-0"
-                >
-                  {para}
-                </p>
-              ))}
+            <MarkdownContent text={preview.text} />
           </div>
         ) : preview.mode === "text" && preview.text !== undefined ? (
           <div className="flex flex-col gap-2.5">
@@ -496,8 +500,8 @@ export function PreviewModal({
                 data-testid="preview-sheet-stats"
                 className="rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground"
               >
-                共 {totalRows} 行 · {colCount} 列
-                {canPaginateSheet ? ` · 显示 ${sheetOffset + 1}-${sheetOffset + loadedRows}` : ""}
+                {preview.sheet?.hasMore ? "至少 " : "共 "}{totalRows} 行 · {colCount} 列
+                {canPaginateSheet && loadedRows ? ` · 显示 ${sheetOffset + 1}-${sheetOffset + loadedRows}` : ""}
                 {sheetLoading ? " · 加载中…" : ""}
               </span>
               <div className="flex flex-wrap items-center gap-2">
@@ -511,7 +515,7 @@ export function PreviewModal({
                     <Pill
                       label="下一页"
                       disabled={sheetLoading || !hasNextRows}
-                      onClick={() => void fetchSheetPage(sheetIdx, sheetOffset + SHEET_PAGE_SIZE)}
+                      onClick={() => void fetchSheetPage(sheetIdx, sheetOffset + loadedRows)}
                     />
                   </div>
                 ) : null}
@@ -539,12 +543,13 @@ export function PreviewModal({
               <table className="w-full border-collapse text-left text-xs">
                 <thead className="bg-muted">
                   <tr>
-                    {(activeSheet.headers ?? []).map((h, i) => (
+                    {Array.from({length: colCount}, (_, i) => activeSheet.headers?.[i] ?? "列 " + (i + 1)).map((h, i) => (
                       <th key={i} className="whitespace-nowrap border-b border-border px-3 py-2 font-semibold">{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
+                  {!loadedRows && <tr><td className="p-5 text-center text-muted-foreground" colSpan={Math.max(1, colCount)}>此工作表暂无数据</td></tr>}
                   {(activeSheet.rows ?? []).map((r, ri) => (
                     <tr key={ri} className="border-b border-border/60 last:border-b-0">
                       {r.map((c, ci) => (

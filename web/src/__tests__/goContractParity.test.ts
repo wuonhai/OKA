@@ -120,6 +120,10 @@ describe("Go backend <-> Web frontend contract parity", () => {
     }
 
     expect(typesSrc, "TS missing toolMetas").toContain("toolMetas");
+    // Release-mode & Go runtime contract fields (backend landing concurrently)
+    for (const key of ["debugMode", "mockAllowed", "goAvailable", "goPath", "goVersion"]) {
+      expect(typesSrc, `TS missing ${key}`).toContain(key);
+    }
   });
 
   test("SSE event names handled in store/index.ts match ServerEvent union", () => {

@@ -141,7 +141,11 @@ func (s *Server) handlePutGovernorPolicy(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
 		return
 	}
-	_ = store.SetMetaJSON(tn.DB, store.MetaGovernorPolicy, pol)
+	if err := store.SetMetaJSON(tn.DB, store.MetaGovernorPolicy, pol); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "无法保存调度设置"})
+		return
+	}
+	tn.Slots.SetLimit(pol.MaxConcurrentTickets)
 	writeJSON(w, http.StatusOK, pol)
 }
 

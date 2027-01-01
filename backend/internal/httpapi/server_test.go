@@ -331,6 +331,7 @@ func TestUploadPreviewTicketSearchAndStopContracts(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.AppConfig{
 		Mode:        protocol.ServerModeLocal,
+		Debug:       true,
 		DataDir:     dir,
 		EmbedSecret: "test-local-secret-key-32-bytes!!",
 	}
@@ -582,5 +583,145 @@ func TestCORS_NoWildcardLocalRCE(t *testing.T) {
 	_ = resp2.Body.Close()
 	if acao := resp2.Header.Get("Access-Control-Allow-Origin"); acao == "*" || acao != ts.URL {
 		t.Fatalf("expected exact same-origin ACAO %q, got %q", ts.URL, acao)
+	}
+}
+
+func TestReleaseVsDebugIsolation(t *testing.T) {
+	// 1. Release mode (Debug: false): no debugMode, no faux provider, only feishu+wechat live,
+	//    mock PUT/simulate return 403, chat without model returns clear guidance error (not [faux:...]).
+	relDir := t.TempDir()
+	relCfg := config.AppConfig{
+		Mode:        protocol.ServerModeLocal,
+		Debug:       false,
+		DataDir:     relDir,
+		EmbedSecret: "release-test-secret-32-bytes!!!!",
+	}
+	rProvs, rKeys := relCfg.ToProtocolProvidersAndKeys()
+	if len(rProvs) != 0 {
+		t.Fatalf("expected 0 providers in release mode without config, got %+v", rProvs)
+	}
+	rRouting := relCfg.EffectiveRouting(rProvs)
+	if rRouting.Primary.ProviderID != "" {
+		t.Fatalf("expected empty primary routing in release mode without config, got %+v", rRouting)
+	}
+	relPool, err := store.NewPool(relCfg.Mode, relDir, vault.DeriveKey([]byte(relCfg.EmbedSecret), "vault"), rProvs, rKeys, rRouting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relPool.CloseAll()
+	relSrv := NewServer(relCfg, relPool, nil, auth.NewTokenSigner([]byte(relCfg.EmbedSecret)), "")
+	defer relSrv.Agent.Shutdown(context.Background())
+	defer relSrv.Channels.Shutdown()
+	relTS := httptest.NewServer(relSrv.Handler())
+	defer relTS.Close()
+	cl := relTS.Client()
+
+	getBody := func(url string) (int, string) {
+		resp, err := cl.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	postBody := func(method, url, body string) (int, string) {
+		req, _ := http.NewRequest(method, url, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	if st, body := getBody(relTS.URL + "/v1/bootstrap"); st != 200 || strings.Contains(body, `"debugMode":true`) {
+		t.Fatalf("release bootstrap must not contain debugMode:true: %d %s", st, body)
+	}
+	if st, body := getBody(relTS.URL + "/v1/models/providers"); st != 200 || strings.Contains(body, `"faux"`) {
+		t.Fatalf("release providers must not contain faux: %d %s", st, body)
+	}
+	st, chRaw := getBody(relTS.URL + "/v1/channels")
+	var chs []protocol.ChannelView
+	if st != 200 || json.Unmarshal([]byte(chRaw), &chs) != nil || len(chs) != 2 {
+		t.Fatalf("release channels must contain exactly 2 remote channels (feishu, wechat), got %d %s", st, chRaw)
+	}
+	for _, c := range chs {
+		if c.ID == "web" {
+			t.Fatalf("pseudo 'web' channel must be removed: %+v", chs)
+		}
+		if c.Mode == nil || *c.Mode != "live" {
+			t.Fatalf("release channel %s must report mode=live, got %+v", c.ID, c.Mode)
+		}
+	}
+	if st, body := postBody(http.MethodPut, relTS.URL+"/v1/channels/feishu/config", `{"mode":"mock"}`); st != http.StatusForbidden || !strings.Contains(body, "MOCK_DISABLED") {
+		t.Fatalf("release PUT mock must return 403 MOCK_DISABLED, got %d %s", st, body)
+	}
+	if st, body := postBody(http.MethodPost, relTS.URL+"/v1/channels/mock/feishu/simulate", `{"action":"scan","sessionId":"qr_1"}`); st != http.StatusForbidden {
+		t.Fatalf("release simulate mock must return 403, got %d %s", st, body)
+	}
+	if st, body := getBody(relTS.URL + "/v1/channels/feishu/config"); st != 200 || strings.Contains(body, `"mockAllowed":true`) || !strings.Contains(body, `"mode":"live"`) {
+		t.Fatalf("release channel config must be live with mockAllowed=false: %d %s", st, body)
+	}
+
+	// Sending chat without any configured model in release mode must return clear guidance error, never [faux:...]
+	tn, err := relPool.Open(store.DefaultLocalWorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := relSrv.Agent.SendUserMessage(context.Background(), tn, "", protocol.SendMessageRequest{Text: "你好"}, "web")
+	if err != nil || res.TaskID == nil {
+		t.Fatalf("expected chat send accepted to report model guidance error, got res=%+v err=%v", res, err)
+	}
+	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	relSrv.Agent.WaitTask(waitCtx, *res.TaskID)
+	msgs, _ := agent.ListMessages(tn, store.MainThreadID, 10)
+	foundGuidance := false
+	for _, m := range msgs {
+		if m.Role == protocol.RoleMsgAssistant && m.Status == protocol.StatusError {
+			raw, _ := json.Marshal(m.Blocks)
+			if strings.Contains(string(raw), "[faux:") {
+				t.Fatalf("release mode leaked faux reply: %s", string(raw))
+			}
+			if strings.Contains(string(raw), "尚未配置可用模型") {
+				foundGuidance = true
+			}
+		}
+	}
+	if !foundGuidance {
+		t.Fatalf("expected clear no-model guidance error message, got %+v", msgs)
+	}
+
+	// 2. Debug mode (Debug: true): debugMode=true, faux present, mock PUT allowed.
+	dbgDir := t.TempDir()
+	dbgCfg := config.AppConfig{
+		Mode:        protocol.ServerModeLocal,
+		Debug:       true,
+		DataDir:     dbgDir,
+		EmbedSecret: "debug-test-secret-32-bytes!!!!!!",
+	}
+	dProvs, dKeys := dbgCfg.ToProtocolProvidersAndKeys()
+	dbgPool, err := store.NewPool(dbgCfg.Mode, dbgDir, vault.DeriveKey([]byte(dbgCfg.EmbedSecret), "vault"), dProvs, dKeys, dbgCfg.EffectiveRouting(dProvs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dbgPool.CloseAll()
+	dbgSrv := NewServer(dbgCfg, dbgPool, nil, auth.NewTokenSigner([]byte(dbgCfg.EmbedSecret)), "")
+	defer dbgSrv.Agent.Shutdown(context.Background())
+	defer dbgSrv.Channels.Shutdown()
+	dbgTS := httptest.NewServer(dbgSrv.Handler())
+	defer dbgTS.Close()
+
+	if st, body := getBody(dbgTS.URL + "/v1/bootstrap"); st != 200 || !strings.Contains(body, `"debugMode":true`) {
+		t.Fatalf("debug bootstrap must contain debugMode:true: %d %s", st, body)
+	}
+	if st, body := getBody(dbgTS.URL + "/v1/models/providers"); st != 200 || !strings.Contains(body, `"faux"`) {
+		t.Fatalf("debug providers must contain faux: %d %s", st, body)
+	}
+	if st, body := postBody(http.MethodPut, dbgTS.URL+"/v1/channels/feishu/config", `{"mode":"mock"}`); st != http.StatusOK || !strings.Contains(body, `"mockAllowed":true`) {
+		t.Fatalf("debug PUT mock must return 200 with mockAllowed:true, got %d %s", st, body)
 	}
 }

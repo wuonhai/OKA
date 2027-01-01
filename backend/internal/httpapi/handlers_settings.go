@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -971,6 +972,10 @@ func (s *Server) handlePutChannelConfig(w http.ResponseWriter, r *http.Request) 
 	}
 	cfg, err := s.Channels.PutConfig(tn, r.PathValue("provider"), req)
 	if err != nil {
+		if errors.Is(err, channels.ErrMockDisabled) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "MOCK_DISABLED"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}

@@ -56,6 +56,7 @@ function ChannelCard({ provider }: { provider: ChannelProviderId }) {
     [allDecisions],
   );
   const authBootMode = useStore(authStore, (s) => s.bootstrap.authMode);
+  const debugMode = useStore(authStore, (s) => Boolean(s.bootstrap.debugMode));
   const authMode = useStore(authStore, (s) => s.authMode);
   const role = useStore(authStore, (s) => getAccountRole(s));
   const meta = META[provider];
@@ -100,8 +101,9 @@ function ChannelCard({ provider }: { provider: ChannelProviderId }) {
     void refreshConfig();
   }, [provider]);
 
-  const mode = qrPayload?.mode ?? config?.mode ?? channel?.mode ?? "mock";
-  const isMock = mode === "mock";
+  const allowMock = debugMode || Boolean(config?.mockAllowed);
+  const mode = allowMock ? (qrPayload?.mode ?? config?.mode ?? channel?.mode ?? "live") : "live";
+  const isMock = allowMock && mode === "mock";
   const bound = Boolean(
     channel?.connected || channel?.status === "online" || channel?.status === "bound" || channel?.boundExternalId,
   );
@@ -228,32 +230,34 @@ function ChannelCard({ provider }: { provider: ChannelProviderId }) {
         ) : null}
       </div>
 
-      {canConfigure ? (
+      {canConfigure && (allowMock || provider === "feishu") ? (
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-full bg-background/80 p-0.5 text-[11px]">
-            <button
-              type="button"
-              disabled={savingConfig}
-              onClick={() => void switchMode("live")}
-              className={cn(
-                "cursor-pointer rounded-full px-2.5 py-1 font-medium transition",
-                !isMock ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              真实接入
-            </button>
-            <button
-              type="button"
-              disabled={savingConfig}
-              onClick={() => void switchMode("mock")}
-              className={cn(
-                "cursor-pointer rounded-full px-2.5 py-1 font-medium transition",
-                isMock ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              本地模拟
-            </button>
-          </div>
+          {allowMock ? (
+            <div className="inline-flex rounded-full bg-background/80 p-0.5 text-[11px]">
+              <button
+                type="button"
+                disabled={savingConfig}
+                onClick={() => void switchMode("live")}
+                className={cn(
+                  "cursor-pointer rounded-full px-2.5 py-1 font-medium transition",
+                  !isMock ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                真实接入
+              </button>
+              <button
+                type="button"
+                disabled={savingConfig}
+                onClick={() => void switchMode("mock")}
+                className={cn(
+                  "cursor-pointer rounded-full px-2.5 py-1 font-medium transition",
+                  isMock ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                本地模拟
+              </button>
+            </div>
+          ) : null}
           {provider === "feishu" ? (
             <Pill
               label={configOpen ? "收起飞书凭证配置" : "飞书应用凭证配置"}
@@ -636,9 +640,18 @@ function ChannelCard({ provider }: { provider: ChannelProviderId }) {
 
 export function ChannelsSection() {
   const channels = useStore(settingsStore, (s) => s.channels);
-  const others = channels.filter(
-    (c) => c.provider !== "feishu" && c.provider !== "wechat" && c.id !== "feishu" && c.id !== "wechat",
-  );
+  const others = channels.filter((c) => {
+    const id = c.id.toLowerCase();
+    const prov = (c.provider || "").toLowerCase();
+    return (
+      prov !== "feishu" &&
+      prov !== "wechat" &&
+      prov !== "web" &&
+      id !== "feishu" &&
+      id !== "wechat" &&
+      id !== "web"
+    );
+  });
   return (
     <div data-testid="channels-pane" className="flex flex-col gap-4">
       <ChannelCard provider="feishu" />

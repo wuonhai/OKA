@@ -440,4 +440,10 @@ describe("Scheme B web experience suite", () => {
     expect(chatStore.getState().activeThreadId).toBe("thr-src");
     expect(chatStore.getState().jumpMessageId).toBe("msg-src");
   });
+
+  test("ChatComposer shows 未配置模型 when providers list is empty", () => {
+    settingsStore.setState({ providers: [], routing: null });
+    render(<ChatComposer onSend={() => {}} />);
+    expect(screen.getByTestId("composer-model-pill")).toHaveTextContent("未配置模型");
+  });
 });

@@ -116,6 +116,16 @@ export function SandboxSection() {
                     : "未知"}
               </div>
             </div>
+            {status.goAvailable !== undefined ? (
+              <div className="rounded-xl bg-background/80 px-3 py-2 sm:col-span-2" title={status.goPath || undefined}>
+                <div className="text-muted-foreground">Go 运行时</div>
+                <div className="mt-0.5 font-medium text-foreground">
+                  {status.goAvailable
+                    ? `已检测${status.goVersion ? `（${status.goVersion}）` : ""}`
+                    : "未检测到"}
+                </div>
+              </div>
+            ) : null}
             <div className="rounded-xl bg-background/80 px-3 py-2 sm:col-span-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">环境变量密钥脱敏</span>

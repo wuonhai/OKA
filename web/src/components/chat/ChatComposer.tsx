@@ -48,7 +48,7 @@ export const ChatComposer = React.memo(function ChatComposer({ onSend }: { onSen
   const sandbox = useStore(settingsStore, (s) => s.sandbox);
   const modelShortName = useStore(settingsStore, (s) => {
     const active = getActiveModelRef(s);
-    if (!active) return "配置模型";
+    if (!active) return "未配置模型";
     const parts = active.modelId.split("/");
     return parts[parts.length - 1] || active.modelId;
   });

@@ -1,147 +1,83 @@
-import React, { useMemo } from "react";
-import { parseMarkdownBlocks } from "../../lib/markdown.ts";
+import React, { useLayoutEffect, useMemo, useRef } from "react";
+import type { MarkedToken, Token } from "marked";
+import { parseMarkdownFrame, type MarkdownFrame } from "../../lib/markdown.ts";
 import { isSafeHttpUrl } from "../../lib/utils.ts";
 import { showToast } from "../../store/uiStore.ts";
+import { ComparisonTable } from "./ComparisonTable.tsx";
 
-function renderInline(text: string): React.ReactNode[] {
-  const parts: React.ReactNode[] = [];
-  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[([^\]]+)\]\(([^)]+)\))/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  let key = 0;
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) parts.push(text.slice(last, m.index));
-    const tok = m[0];
-    if (tok.startsWith("`")) {
-      parts.push(
-        <code
-          key={key++}
-          className="rounded-md bg-black/8 px-1.5 py-0.5 font-mono text-[0.88em] dark:bg-white/12"
-        >
-          {tok.slice(1, -1)}
-        </code>,
-      );
-    } else if (tok.startsWith("**")) {
-      parts.push(<strong key={key++} className="font-semibold">{tok.slice(2, -2)}</strong>);
-    } else if (tok.startsWith("*")) {
-      parts.push(<em key={key++} className="italic">{tok.slice(1, -1)}</em>);
-    } else {
-      const label = m[2];
-      const href = m[3];
-      if (isSafeHttpUrl(href)) {
-        parts.push(
-          <a
-            key={key++}
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
-          >
-            {label}
-          </a>,
-        );
-      } else {
-        parts.push(label);
-      }
-    }
-    last = m.index + tok.length;
-  }
-  if (last < text.length) parts.push(text.slice(last));
-  return parts;
+async function copyCode(code: string) {
+  try {
+    await navigator.clipboard.writeText(code);
+    showToast("已复制代码");
+  } catch { showToast("无法访问剪贴板，请手动复制"); }
 }
 
-export const MarkdownContent = React.memo(function MarkdownContent({ text }: { text: string }) {
-  const nodes = useMemo(() => parseMarkdownBlocks(text), [text]);
+// Render only recognized tokens. Raw HTML stays text, including in Office files.
+// Never fetch model-supplied images while opening a document or replaying a chat.
+function renderToken(token: Token, interactive: boolean, streaming: boolean): React.ReactNode {
+  const t = token as MarkedToken;
+  const children = (nodes: Token[]) => nodes.map((node, i) =>
+    <React.Fragment key={i}>{renderToken(node, interactive, streaming)}</React.Fragment>);
+  switch (t.type) {
+    case "space": case "def": return null;
+    case "br": return <br />;
+    case "hr": return <hr className="border-border" />;
+    case "escape": case "html": return t.text;
+    case "text": return t.tokens ? children(t.tokens) : t.text;
+    case "strong": return <strong>{children(t.tokens)}</strong>;
+    case "em": return <em>{children(t.tokens)}</em>;
+    case "del": return <del>{children(t.tokens)}</del>;
+    case "checkbox": return <input type="checkbox" checked={t.checked} readOnly disabled className="mr-2 align-middle" />;
+    case "paragraph": return <p>{children(t.tokens)}</p>;
+    case "heading": return React.createElement("h" + t.depth, {
+      className: "font-semibold leading-snug " + (t.depth === 1 ? "text-[1.32em]" : t.depth === 2 ? "text-[1.17em]" : "text-[1.05em]"),
+    }, children(t.tokens));
+    case "blockquote": return <blockquote className="space-y-2 border-l-[3px] border-border pl-3 text-muted-foreground">{children(t.tokens)}</blockquote>;
+    case "list": {
+      const items = t.items.map((item, i) => <li className={item.task ? "list-none" : undefined} key={i}>{children(item.tokens)}</li>);
+      return t.ordered ? <ol start={Number(t.start)} className="list-decimal space-y-1 pl-5">{items}</ol>
+        : <ul className="list-disc space-y-1 pl-5">{items}</ul>;
+    }
+    case "list_item": return children(t.tokens);
+    case "image": case "link": {
+      const label = t.type === "image" ? (t.text || "图片") : children(t.tokens);
+      return isSafeHttpUrl(t.href) ? <a href={t.href} target="_blank" rel="noopener noreferrer"
+        className="text-primary underline underline-offset-2">{label}</a> : label;
+    }
+    case "codespan": return <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]">{t.text}</code>;
+    case "code": {
+      const code = streaming ? t.text.replace(/\n {0,3}(?:\x60{1,2}|~{1,2})$/, "") : t.text;
+      return <div className="min-w-0 overflow-hidden rounded-xl border border-border bg-[#10141c] text-[#eceef4]">
+        <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3 py-1 text-xs text-white/75">
+          <span>{t.lang || "text"}</span><button type="button" className="min-h-8 shrink-0 cursor-pointer" onClick={() => void copyCode(code)}>复制</button>
+        </div>
+        <pre tabIndex={0} className="oka-thin-scroll overflow-x-auto p-3 font-mono text-[0.88em]"><code>{code}</code></pre>
+      </div>;
+    }
+    case "table": return <ComparisonTable interactive={interactive} headers={t.header.map(c => c.text)} rows={t.rows.map(r => r.map(c => c.text))}>
+      <thead><tr>{t.header.map((cell, i) => <th key={i} style={{textAlign: cell.align ?? undefined}}>{children(cell.tokens)}</th>)}</tr></thead>
+      <tbody>{t.rows.map((row, i) => <tr key={i}>{row.map((cell, j) =>
+        <td key={j} style={{textAlign: cell.align ?? undefined}}>{children(cell.tokens)}</td>)}</tr>)}</tbody>
+    </ComparisonTable>;
+    default: return token.raw;
+  }
+}
 
-  return (
-    <div className="flex flex-col gap-2 text-[14.5px] leading-[1.65] text-foreground break-words">
-      {nodes.map((node, idx) => {
-        switch (node.kind) {
-          case "heading": {
-            const cls =
-              node.level === 1
-                ? "text-lg font-bold mt-1"
-                : node.level === 2
-                  ? "text-base font-bold mt-1"
-                  : "text-[15px] font-semibold mt-0.5";
-            return <div key={idx} className={cls}>{renderInline(node.text)}</div>;
-          }
-          case "code":
-            return (
-              <div key={idx} className="overflow-hidden rounded-xl border border-border bg-[#0f1117] text-[#e6edf3]">
-                <div className="flex items-center justify-between border-b border-white/10 px-3 py-1.5 text-[11px] text-white/60">
-                  <span>{node.lang || "text"}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(node.code);
-                      showToast("已复制代码");
-                    }}
-                    className="cursor-pointer rounded px-1.5 py-0.5 hover:bg-white/10 hover:text-white"
-                  >
-                    复制
-                  </button>
-                </div>
-                <pre className="oka-thin-scroll overflow-x-auto p-3 font-mono text-[12.5px] leading-relaxed">
-                  <code>{node.code}</code>
-                </pre>
-              </div>
-            );
-          case "blockquote":
-            return (
-              <blockquote key={idx} className="border-l-2 border-primary/50 pl-3 text-muted-foreground">
-                {renderInline(node.text)}
-              </blockquote>
-            );
-          case "ul":
-            return (
-              <ul key={idx} className="list-disc space-y-1 pl-5">
-                {node.items.map((it, j) => <li key={j}>{renderInline(it)}</li>)}
-              </ul>
-            );
-          case "ol":
-            return (
-              <ol key={idx} className="list-decimal space-y-1 pl-5">
-                {node.items.map((it, j) => <li key={j}>{renderInline(it)}</li>)}
-              </ol>
-            );
-          case "table":
-            return (
-              <div key={idx} className="oka-thin-scroll overflow-x-auto rounded-xl border border-border">
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead className="bg-muted/80">
-                    <tr>
-                      {node.headers.map((h, j) => (
-                        <th key={j} className="border-b border-border px-3 py-2 font-semibold whitespace-nowrap">
-                          {renderInline(h)}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {node.rows.map((r, rIdx) => (
-                      <tr key={rIdx} className="border-b border-border/60 last:border-b-0">
-                        {r.map((cell, cIdx) => (
-                          <td key={cIdx} className="px-3 py-2 whitespace-nowrap">
-                            {renderInline(cell)}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            );
-          case "hr":
-            return <hr key={idx} className="my-1 border-border" />;
-          case "paragraph":
-            return (
-              <p key={idx} className="whitespace-pre-wrap">
-                {renderInline(node.text)}
-              </p>
-            );
-        }
-      })}
-    </div>
-  );
+const Block = React.memo(function Block({ token, interactive, streaming }: { token: Token; interactive: boolean; streaming: boolean }) {
+  return renderToken(token, interactive, streaming);
+});
+
+export const MarkdownContent = React.memo(function MarkdownContent({ text, streaming = false, interactive = false }: {
+  text: string; streaming?: boolean; interactive?: boolean;
+}) {
+  const last = useRef<MarkdownFrame | undefined>(undefined);
+  const frame = useMemo(() => {
+    try { return parseMarkdownFrame(text, streaming, last.current); }
+    catch { return undefined; } // Safely show malformed or excessively nested input.
+  }, [text, streaming]);
+  useLayoutEffect(() => { last.current = streaming ? frame : undefined; }, [frame, streaming]);
+  return <div dir="auto" className="flex min-w-0 max-w-full flex-col gap-2 text-[0.90625em] leading-[1.65] text-foreground [overflow-wrap:anywhere]">
+    {frame ? frame.blocks.map((token, i) => <Block key={i} token={token} interactive={interactive && !streaming} streaming={streaming} />)
+      : <div className="whitespace-pre-wrap">{text}</div>}
+  </div>;
 });

@@ -121,26 +121,59 @@ flowchart LR
 | `web/` | React 19 + Vite 6 + TypeScript + Tailwind CSS v4 前端与 Vitest 套件 |
 | `deploy/` | 本机与云端托管配置模板（`*.example.toml`）及部署说明 |
 | `docs/` | 前后端接口契约与工程文档 |
-| `crates/`、`ui/` | 保留的历史版本参考代码与构建流水线 |
+| `crates/` | 历史 Rust 后端参考代码 |
+| `scripts/build-release.ps1` | 使用 PowerShell 7 打包 Go 服务端和 React 网页，输出到 `dist/oka-web-release/` |
 
 > 本仓库仅包含源代码与配置模板。实际配置（`config.toml`、`cloud-config.toml`、`.env`）、运行时数据库（`*.sqlite*`、`*.db`）、主密钥（`.oka_master.key`）以及构建产物（`dist/`、`web/dist/`、`target/`、`*.exe`）均已被 `.gitignore` 忽略。
 
 ## 环境要求
 
-- **Go**：`1.26+`（推荐启用 `CGO_ENABLED=0`）
+- **Go**：`1.27+`（以 `backend/go.mod` 为准，推荐启用 `CGO_ENABLED=0`）
 - **Node.js**：`22+`（含 npm，用于 `web/` 构建与 Vitest 测试）
 
 ## 快速开始
 
 ### 1. 准备配置文件
 
-本机单用户 BYOK 模式：
+服务端默认读取**运行它的系统账号**下的 `~/.oka/config.toml`。Windows 对应 `%USERPROFILE%\.oka\config.toml`，Linux 和 macOS 对应 `$HOME/.oka/config.toml`。访问同一台服务器的网页用户无需各自准备此文件。
+
+新安装时可在项目根目录运行以下命令创建本机配置。已有数据时请保留原来的数据目录。
 
 ```powershell
-Copy-Item config.example.toml config.toml
+$dir = Join-Path $HOME ".oka"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$file = Join-Path $dir "config.toml"
+if (!(Test-Path -LiteralPath $file)) { Copy-Item config.example.toml $file }
 ```
 
-云端多用户托管模式可复制 [deploy/cloud-config.example.toml](deploy/cloud-config.example.toml) 为 `config.toml`，并替换其中的 `embed_secret`、`[owner]` 账密与上游模型配置。
+```bash
+mkdir -p "$HOME/.oka"
+test -e "$HOME/.oka/config.toml" || (umask 077 && cp config.example.toml "$HOME/.oka/config.toml")
+```
+
+指定 `--config` 时只读该文件，否则只查 `~/.oka/config.toml`。默认文件不存在时使用内置默认值。显式文件不存在、文件无法读取或格式错误时启动报错。配置项支持同名环境变量覆盖，命令行参数优先。
+
+配置中的相对 `data_dir` 和 `static_dir` 从配置文件所在目录起算，默认数据目录为 `~/.oka/data`。已有数据时保留原数据目录的绝对路径、主密钥和账号库。
+
+#### 首次创建 owner 和管理员
+
+多用户模式也使用 `~/.oka/config.toml`。可参考 [托管配置模板](deploy/cloud-config.example.toml)。下面是新安装的最小示例。已有配置时修改原有的 `mode`，保留原数据目录，并在独立的 `[owner]` 段设置真实凭据。
+
+```toml
+mode = "server"
+data_dir = "./oka-cloud-data"
+
+[owner]
+username = "owner"
+password = "REPLACE_WITH_YOUR_PRIVATE_PASSWORD"
+```
+
+1. 从项目根目录运行 `pwsh -File ./scripts/build-release.ps1`，然后在 Windows 上运行 `.\dist\oka-web-release\oka-server.exe`。Linux 运行 `./dist/oka-web-release/oka-server`。
+2. 服务会在数据目录下自动初始化 `accounts.sqlite` 并创建 owner，无需手动执行 SQL。使用外部账号库时仍由服务同步。请保持工作目录和数据路径稳定。
+3. 打开 [本机网页](http://127.0.0.1:7788/)，选择“登录账号”，使用配置的 owner 凭据登录。进入 **设置 → 账号管理 → 创建新账号**，选择 **admin（管理员）**，输入用户名、初始密码（至少 8 位），按需设置额度，点击“创建账号”。
+4. owner 可管理 admin 和普通 user，admin 只能管理普通 user。开放注册只创建 user。账号管理页不能创建第二个 owner。
+
+每次启动时，服务会用配置同步同一个 owner。更换密码时修改配置并重启。也可在服务进程中同时设置 `OKA_OWNER_USERNAME` 和 `OKA_OWNER_PASSWORD` 覆盖配置文件。不要把实际凭据写进前端、示例文件或版本库。对外部署前还需设置实际模型服务和 HTTPS 入口。
 
 ### 2. 构建前端与启动 Go 服务端
 
@@ -155,7 +188,7 @@ Set-Location ..\backend
 $env:CGO_ENABLED = "0"
 go build -ldflags="-s -w" -o ..\dist\oka-go\oka-server.exe .\cmd\oka-server
 Set-Location ..
-.\dist\oka-go\oka-server.exe --config config.toml
+.\dist\oka-go\oka-server.exe
 ```
 
 Linux / macOS 同样可直接交叉或本地编译：
@@ -163,17 +196,39 @@ Linux / macOS 同样可直接交叉或本地编译：
 ```bash
 cd web && npm ci && npm run build
 cd ../backend && CGO_ENABLED=0 go build -ldflags="-s -w" -o ../oka-server ./cmd/oka-server
-cd .. && ./oka-server --config config.toml
+cd .. && ./oka-server
 ```
 
 默认监听 `http://127.0.0.1:7788`（静态资源默认指向 `./web/dist`）。
 
-### 3. 开发模式
+### 3. Docker Compose 生产部署
+
+仓库根目录已提供完整的 [Dockerfile](Dockerfile)、[docker-compose.yml](docker-compose.yml)、[.env.example](.env.example) 与 [Nginx HTTPS 模板](deploy/nginx-oka.conf.example)。镜像基于 `debian:bookworm-slim`（非 root `uid=1000`），内置以下运行时与组件：
+
+- **沙箱与执行运行时**：`bubblewrap`（`bwrap` Linux namespace 沙箱）、`Python 3`（含 `pip` / `venv`）、`Node.js 22 LTS`（含 `npm` / `npx`）、`Go`（与 `backend/go.mod` 版本一致）
+- **数据与工具链**：`sqlite3`、`postgresql-client`（`psql`）、`git`、`curl`、`jq`、`ca-certificates`、`tzdata`
+- **默认 `--release` 生产模式**：不注入任何测试/模拟模型（如 `Faux Local`），不开放渠道「本地模拟」，远程通道仅包含外部 IM（飞书 / 微信），`Web 聊天` 为内置常开入口。仅在显式传入 `--debug` 或设置 `OKA_DEBUG=true` 时才启用调试模拟能力。
+
+```bash
+cp .env.example .env
+cp deploy/cloud-config.example.toml config.toml
+# 编辑 config.toml，填入 embed_secret 与 [owner] 账号密码（模型可留空，登录后在「设置 -> 模型中心」配置）
+
+# 默认内置 SQLite 账号库：
+docker compose up -d --build
+
+# 如需同时启动 PostgreSQL 账号库（记得在 .env 设置 POSTGRES_PASSWORD 并在 config.toml 配置 account_db_url）：
+docker compose --profile postgres up -d --build
+```
+
+> **提示**：`docker-compose.yml` 已为非 root `bubblewrap` 配置 `security_opt: [apparmor:unconfined, seccomp:unconfined, systempaths:unconfined]`（无需 `--privileged` 或 `SYS_ADMIN`）。生产公网访问请置于 Nginx / Caddy HTTPS 反代之后，可直接使用 [deploy/nginx-oka.conf.example](deploy/nginx-oka.conf.example)。
+
+### 4. 开发模式
 
 ```powershell
 # 后端
 Set-Location backend
-go run ./cmd/oka-server --config ../config.toml
+go run ./cmd/oka-server
 
 # 前端（另开终端，Vite 开发服务器）
 Set-Location web
@@ -184,10 +239,9 @@ npm run dev
 
 | 环境变量 | 说明 |
 | --- | --- |
-| `OKA_CONFIG` | 指定配置文件路径（默认 `./config.toml`） |
 | `OKA_BIND` | 服务监听地址（默认 `127.0.0.1:7788`） |
 | `OKA_MODE` | 运行模式：`local`（本机 BYOK）或 `server`（云端托管） |
-| `OKA_DATA_DIR` | 数据根目录（默认 `.oka-data`） |
+| `OKA_DATA_DIR` | 数据根目录（默认 `~/.oka/data`） |
 | `OKA_STATIC_DIR` | 前端静态资源目录（如 `./web/dist`） |
 | `OKA_EMBED_SECRET` | 会话令牌、iframe 嵌入令牌与下载票据签名密钥 |
 | `OKA_FRAME_ANCESTORS` | 允许嵌入 iframe 的宿主来源（逗号或空格分隔） |
@@ -198,7 +252,8 @@ npm run dev
 | `OKA_OWNER_PASSWORD` | 预设 `owner` 密码（`server` 模式） |
 | `OKA_SIGNUP_MODE` | 注册策略控制 |
 | `OKA_INVITE_CODES` | 邀请码列表（`server` 模式启用邀请注册时） |
-| `OKA_CHANNEL_MOCK_ENABLED` | 是否允许本地模拟消息渠道联调 |
+| `OKA_CHANNEL_MOCK_ENABLED` | 是否允许本地模拟消息渠道联调（默认随 `--debug` 开启，`--release` 关闭） |
+| `OKA_DEBUG` | 是否以调试模式启动（`true` 等价 `--debug`，默认 `false` 即 `--release`） |
 
 ## 测试、基准与 CI 门禁
 
@@ -221,6 +276,7 @@ GitHub Actions 门禁（[.github/workflows/ci.yml](.github/workflows/ci.yml)）�
 ## 文档索引
 
 - [Go 后端与 Web 前端契约说明](docs/v2-go-web-contract.md)
+- [MiniMax Code 源码分析与 OKA 分阶段实施方案](docs/oka-mcode-implementation-plan.md)
 - [云端托管配置模板](deploy/cloud-config.example.toml)
 - [本机配置模板](config.example.toml)
 - [部署与启动说明](deploy/启动说明.txt)

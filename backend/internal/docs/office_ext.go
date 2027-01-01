@@ -48,7 +48,7 @@ func streamSheetRows(f *zip.File, shared []string, fn func(rowNum int, cells []s
 	var rowNum, seen int
 	var cellType, cellRef string
 	var inV, inT, inF bool
-	var valBuf strings.Builder
+	var valBuf, formula strings.Builder
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -74,6 +74,7 @@ func streamSheetRows(f *zip.File, shared []string, fn func(rowNum int, cells []s
 				cellType = ""
 				cellRef = ""
 				valBuf.Reset()
+				formula.Reset()
 				for _, a := range t.Attr {
 					switch a.Name.Local {
 					case "t":
@@ -99,12 +100,20 @@ func streamSheetRows(f *zip.File, shared []string, fn func(rowNum int, cells []s
 				inF = false
 			case "c":
 				v := valBuf.String()
+				// Prefer a cached formula result. Never evaluate workbook expressions.
+				if v == "" && formula.Len() > 0 {
+					v = "=" + formula.String()
+				}
 				if cellType == "s" {
 					if idx, ierr := strconv.Atoi(v); ierr == nil && idx >= 0 && idx < len(shared) {
 						v = shared[idx]
 					}
 				}
-				if colIdx := colIndexFromRef(cellRef); colIdx >= 0 && colIdx < 1024 {
+				colIdx := colIndexFromRef(cellRef)
+				if colIdx >= 1024 || (colIdx < 0 && len(curRow) >= 1024) {
+					return seen, fmt.Errorf("工作表超出 1024 列预览限制")
+				}
+				if colIdx >= 0 {
 					for len(curRow) < colIdx {
 						curRow = append(curRow, "")
 					}
@@ -126,13 +135,15 @@ func streamSheetRows(f *zip.File, shared []string, fn func(rowNum int, cells []s
 				}
 			}
 		case xml.CharData:
-			if inV || inT {
-				if valBuf.Len()+len(t) <= maxDocOutputBytes {
+			if inV || inT || inF {
+				if valBuf.Len()+formula.Len()+len(t) > maxDocOutputBytes {
+					return seen, fmt.Errorf("工作表单元格内容过大")
+				}
+				if inF {
+					formula.Write(t)
+				} else {
 					valBuf.Write(t)
 				}
-			} else if inF && valBuf.Len() == 0 {
-				valBuf.WriteByte('=')
-				valBuf.Write(t)
 			}
 		}
 	}
@@ -247,14 +258,14 @@ func parseDOCXXMLPart(f *zip.File, out *strings.Builder) error {
 	defer rc.Close()
 	dec := xml.NewDecoder(lr)
 	var (
-		inT          bool
-		inTable      bool
-		inCell       bool
-		tableRows    [][]string
-		curRow       []string
-		cellBuf      strings.Builder
-		paraBuf      strings.Builder
-		paraStyle    string
+		inT       bool
+		inTable   bool
+		inCell    bool
+		tableRows [][]string
+		curRow    []string
+		cellBuf   strings.Builder
+		paraBuf   strings.Builder
+		paraStyle string
 	)
 	flushTable := func() {
 		if len(tableRows) == 0 {
@@ -476,13 +487,17 @@ func ExtractDOCXText(path string) (string, error) {
 
 // ReadDOCXLineRange paginates extracted DOCX text by 0-based line offset & limit.
 func ReadDOCXLineRange(path string, offset, limit int) (string, error) {
+	return ReadWordLineRange(path, ".docx", offset, limit)
+}
+
+func ReadWordLineRange(path, ext string, offset, limit int) (string, error) {
 	if offset < 0 {
 		offset = 0
 	}
 	if limit <= 0 || limit > 400 {
 		limit = 80
 	}
-	txt, err := ExtractDOCXText(path)
+	txt, err := wordText(path, ext)
 	if err != nil {
 		return "", err
 	}

@@ -146,6 +146,7 @@ export interface BootstrapResponse {
   quota?: AccountQuotaView;
   embedEnabled?: boolean;
   frameAncestors?: string[];
+  debugMode?: boolean;
 }
 
 export interface MessageReaction {
@@ -354,6 +355,7 @@ export interface SheetPreviewPage {
   rows: string[][];
   offset?: number;
   totalRows?: number;
+  hasMore?: boolean;
 }
 
 export interface PreviewSheet {
@@ -809,6 +811,9 @@ export interface SandboxStatus {
   nodeVersion?: string;
   pythonAvailable?: boolean;
   pythonVersion?: string;
+  goAvailable?: boolean;
+  goPath?: string;
+  goVersion?: string;
   envSanitized?: boolean;
   secretEnvIsolated?: boolean;
   secretEnvRedacted?: boolean;
@@ -866,6 +871,7 @@ export interface ChannelConfigView {
   hasAppSecret?: boolean;
   domain?: "feishu" | "lark" | string;
   configured?: boolean;
+  mockAllowed?: boolean;
 }
 
 export interface UpdateChannelConfigRequest {

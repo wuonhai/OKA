@@ -29,17 +29,35 @@ func main() {
 		runtime.GOMAXPROCS(2)
 	}
 	var (
-		flagConfig    = flag.String("config", "", "config file (overrides OKA_CONFIG, default ~/.oka/config.toml, fallback ./config.toml)")
+		flagConfig    = flag.String("config", "", "config file (default ~/.oka/config.toml)")
 		flagBind      = flag.String("bind", "", "listen address (overrides OKA_BIND)")
 		flagMode      = flag.String("mode", "", "local or server (overrides OKA_MODE)")
 		flagDataDir   = flag.String("data-dir", "", "data directory (overrides OKA_DATA_DIR)")
 		flagStaticDir = flag.String("static-dir", "", "static frontend dist dir (overrides OKA_STATIC_DIR)")
+		flagDebug     = flag.Bool("debug", false, "enable debug mode (faux model & channel mock)")
+		flagRelease   = flag.Bool("release", false, "force release mode (disables debug/faux/mock)")
 	)
 	flag.Parse()
 
 	cfg, err := config.Load(*flagConfig)
 	if err != nil {
 		log.Fatalf("config load failed: %v", err)
+	}
+	explicitDebug := false
+	explicitRelease := false
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "debug":
+			explicitDebug = true
+		case "release":
+			explicitRelease = true
+		}
+	})
+	if explicitDebug {
+		cfg.Debug = *flagDebug
+	}
+	if explicitRelease && *flagRelease {
+		cfg.Debug = false
 	}
 	if *flagBind != "" {
 		cfg.Bind = *flagBind

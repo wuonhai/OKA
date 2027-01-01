@@ -19,16 +19,18 @@ import (
 	"unicode/utf8"
 
 	"github.com/wuonhai/oka/internal/protocol"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/unicode"
 )
 
 const (
-	MaxUploadBytes        int64 = 64 * 1024 * 1024 // 64 MiB
-	maxZipEntryBytes      int64 = 16 * 1024 * 1024 // 16 MiB decompressed cap per ZIP member
-	maxDocOutputBytes           = 2 * 1024 * 1024  // 2 MiB extracted text cap
-	maxPDFReadBytes             = 64 * 1024 * 1024 // 64 MiB PDF read cap
-	maxPDFOutputBytes           = 4 * 1024 * 1024  // 4 MiB extracted PDF text cap
-	maxXLSXSharedStrings        = 200_000
-	maxXLSXRows                 = 100_000
+	MaxUploadBytes       int64 = 64 * 1024 * 1024 // 64 MiB
+	maxZipEntryBytes     int64 = 16 * 1024 * 1024 // 16 MiB decompressed cap per ZIP member
+	maxDocOutputBytes          = 2 * 1024 * 1024  // 2 MiB extracted text cap
+	maxPDFReadBytes            = 64 * 1024 * 1024 // 64 MiB PDF read cap
+	maxPDFOutputBytes          = 4 * 1024 * 1024  // 4 MiB extracted PDF text cap
+	maxXLSXSharedStrings       = 200_000
+	maxXLSXRows                = 100_000
 )
 
 func ClassifyPreviewMode(name, mime string) (protocol.ArtifactKind, protocol.ArtifactPreviewMode) {
@@ -43,7 +45,7 @@ func ClassifyPreviewMode(name, mime string) (protocol.ArtifactKind, protocol.Art
 		return protocol.ArtifactFile, protocol.PreviewMarkdown
 	case ".html", ".htm":
 		return protocol.ArtifactFile, protocol.PreviewHtml
-	case ".txt", ".json", ".yaml", ".yml", ".log", ".docx", ".pptx", ".xml":
+	case ".txt", ".json", ".yaml", ".yml", ".log", ".doc", ".docx", ".pptx", ".xml":
 		return protocol.ArtifactFile, protocol.PreviewText
 	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
 		return protocol.ArtifactImage, protocol.PreviewImage
@@ -112,33 +114,32 @@ func PreviewFile(artifactID, path, origFilename string, mode protocol.ArtifactPr
 			page, err = readDelimitedPage(artifactID, path, ext, offset, limit)
 		}
 		if err != nil {
-			msg := err.Error()
+			msg := "无法读取表格，请检查文件是否损坏、加密或超出预览限制。可下载原件查看。"
 			return protocol.DocumentPreviewPayload{ArtifactID: artifactID, Title: title, Mode: protocol.PreviewDownloadOnly, Reason: &msg}
 		}
 		sheetName := "Sheet1"
 		if page.SheetIndex >= 0 && page.SheetIndex < len(page.SheetNames) {
 			sheetName = page.SheetNames[page.SheetIndex]
 		}
-		headers := page.Headers
-		if headers == nil {
-			headers = []string{}
+		if page.Headers == nil {
+			page.Headers = []string{}
 		}
-		rows := page.Rows
-		if rows == nil {
-			rows = [][]string{}
+		if page.Rows == nil {
+			page.Rows = [][]string{}
 		}
 		return protocol.DocumentPreviewPayload{
 			ArtifactID: artifactID,
 			Title:      title,
 			Mode:       protocol.PreviewSheetTable,
 			Sheet:      &page,
-			Sheets:     []protocol.PreviewSheet{{Name: sheetName, Headers: headers, Rows: rows}},
+			Sheets:     []protocol.PreviewSheet{{Name: sheetName, Headers: page.Headers, Rows: page.Rows}},
 		}
 	case protocol.PreviewPdfPages:
 		text, pages, err := ExtractPDFText(path)
-		if err != nil {
-			msg := err.Error()
-			return protocol.DocumentPreviewPayload{ArtifactID: artifactID, Title: title, Mode: protocol.PreviewDownloadOnly, Reason: &msg}
+		if err != nil || strings.TrimSpace(text) == "" {
+			// Text extraction and rendering the original bytes are independent.
+			msg := "无法提取文本。可尝试查看原页或下载原件。"
+			return protocol.DocumentPreviewPayload{ArtifactID: artifactID, Title: title, Mode: protocol.PreviewPdfPages, PageCount: &pages, Reason: &msg}
 		}
 		return protocol.DocumentPreviewPayload{
 			ArtifactID: artifactID,
@@ -149,10 +150,10 @@ func PreviewFile(artifactID, path, origFilename string, mode protocol.ArtifactPr
 			Pages:      splitPDFPreviewPages(text),
 		}
 	case protocol.PreviewMarkdown, protocol.PreviewText, protocol.PreviewHtml:
-		if ext == ".docx" {
-			txt, err := ExtractDOCXText(path)
+		if ext == ".docx" || ext == ".doc" {
+			txt, err := wordText(path, ext)
 			if err != nil {
-				msg := err.Error()
+				msg := "无法读取Word 文档，请检查文件是否损坏、加密或超出预览限制。可下载原件查看。"
 				return protocol.DocumentPreviewPayload{ArtifactID: artifactID, Title: title, Mode: protocol.PreviewDownloadOnly, Reason: &msg}
 			}
 			return protocol.DocumentPreviewPayload{ArtifactID: artifactID, Title: title, Mode: protocol.PreviewText, Text: &txt}
@@ -160,18 +161,32 @@ func PreviewFile(artifactID, path, origFilename string, mode protocol.ArtifactPr
 		if ext == ".pptx" {
 			txt, err := ExtractPPTXText(path)
 			if err != nil {
-				msg := err.Error()
+				msg := "无法读取演示文稿，请检查文件是否损坏、加密或超出预览限制。可下载原件查看。"
 				return protocol.DocumentPreviewPayload{ArtifactID: artifactID, Title: title, Mode: protocol.PreviewDownloadOnly, Reason: &msg}
 			}
 			return protocol.DocumentPreviewPayload{ArtifactID: artifactID, Title: title, Mode: protocol.PreviewText, Text: &txt}
 		}
-		b, err := readPrefixBytes(path, 512*1024)
+		const previewLimit = 512 * 1024
+		b, err := readPrefixBytes(path, previewLimit+1)
 		if err != nil {
-			msg := err.Error()
+			msg := "无法读取文件，请检查文件是否损坏、加密或超出预览限制。可下载原件查看。"
 			return protocol.DocumentPreviewPayload{ArtifactID: artifactID, Title: title, Mode: protocol.PreviewDownloadOnly, Reason: &msg}
 		}
-		s := string(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
-		out := protocol.DocumentPreviewPayload{ArtifactID: artifactID, Title: title, Mode: mode, Text: &s}
+		var reason *string
+		if len(b) > previewLimit {
+			msg := "仅展示前 512 KiB，请下载原件查看全文。"
+			reason = &msg
+			b = b[:previewLimit]
+			i := len(b) - 1
+			for i > len(b)-4 && !utf8.RuneStart(b[i]) {
+				i--
+			}
+			if !utf8.FullRune(b[i:]) {
+				b = b[:i]
+			}
+		}
+		s := strings.ToValidUTF8(string(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})), "�")
+		out := protocol.DocumentPreviewPayload{ArtifactID: artifactID, Title: title, Mode: mode, Text: &s, Reason: reason}
 		if mode == protocol.PreviewMarkdown {
 			out.Markdown = &s
 		} else if mode == protocol.PreviewHtml {
@@ -240,9 +255,9 @@ func ExtractFileForLLM(fullPath, origFilename, mime string, maxChars int) (strin
 			}
 		}
 		text = strings.TrimSpace(sb.String())
-	case ".docx":
+	case ".doc", ".docx":
 		var err error
-		text, err = ExtractDOCXText(fullPath)
+		text, err = wordText(fullPath, ext)
 		if err != nil {
 			return "", err
 		}
@@ -344,17 +359,35 @@ func ReadCSVPage(artifactID, path string, offset, limit int) (protocol.SheetPrev
 	return readDelimitedPage(artifactID, path, strings.ToLower(filepath.Ext(path)), offset, limit)
 }
 
+// Sniff a bounded prefix. Incomplete UTF-8 at the end of the sample must
+// not misclassify an otherwise valid multibyte CSV as a legacy encoding.
+func delimitedReader(input io.Reader) io.Reader {
+	br := bufio.NewReaderSize(input, 64*1024)
+	sample, _ := br.Peek(32 * 1024)
+	if bytes.HasPrefix(sample, []byte{0xff, 0xfe}) || bytes.HasPrefix(sample, []byte{0xfe, 0xff}) {
+		return unicode.UTF16(unicode.LittleEndian, unicode.ExpectBOM).NewDecoder().Reader(br)
+	}
+	if bytes.HasPrefix(sample, []byte{0xef, 0xbb, 0xbf}) {
+		_, _ = br.Discard(3)
+		return br
+	}
+	for len(sample) > 0 && utf8.FullRune(sample) {
+		r, n := utf8.DecodeRune(sample)
+		if r == utf8.RuneError && n == 1 {
+			return simplifiedchinese.GB18030.NewDecoder().Reader(br)
+		}
+		sample = sample[n:]
+	}
+	return br
+}
+
 func readDelimitedPage(artifactID, path, ext string, offset, limit int) (protocol.SheetPreviewPage, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return protocol.SheetPreviewPage{}, err
 	}
 	defer f.Close()
-	br := bufio.NewReaderSize(f, 64*1024)
-	if bom, _ := br.Peek(3); bytes.Equal(bom, []byte{0xEF, 0xBB, 0xBF}) {
-		_, _ = br.Discard(3)
-	}
-	r := csv.NewReader(br)
+	r := csv.NewReader(delimitedReader(f))
 	if ext == ".tsv" {
 		r.Comma = '\t'
 	}
@@ -363,16 +396,25 @@ func readDelimitedPage(artifactID, path, ext string, offset, limit int) (protoco
 
 	page := protocol.SheetPreviewPage{ArtifactID: artifactID, SheetNames: []string{"Sheet1"}, SheetIndex: 0, Offset: offset}
 	rowIdx := 0
+	retained := 0
 	for {
 		rec, rerr := r.Read()
 		if rerr == io.EOF {
 			break
 		}
 		if rerr != nil {
-			if rowIdx == 0 {
-				return protocol.SheetPreviewPage{}, rerr
+			return protocol.SheetPreviewPage{}, fmt.Errorf("CSV 第 %d 条记录无法解析: %w", rowIdx+1, rerr)
+		}
+		if rowIdx == 0 || (rowIdx-1 >= offset && len(page.Rows) < limit) {
+			if len(rec) > 1024 {
+				return protocol.SheetPreviewPage{}, fmt.Errorf("CSV 超出 1024 列预览限制")
 			}
-			break
+			for _, value := range rec {
+				retained += len(value)
+			}
+			if retained > maxDocOutputBytes {
+				return protocol.SheetPreviewPage{}, fmt.Errorf("CSV 当前页过大，请缩小范围")
+			}
 		}
 		if rowIdx == 0 {
 			page.Headers = rec
@@ -387,6 +429,7 @@ func readDelimitedPage(artifactID, path, ext string, offset, limit int) (protoco
 		if len(page.Rows) < limit {
 			page.Rows = append(page.Rows, rec)
 		} else {
+			page.HasMore = true
 			// Stop reading once page window is satisfied (bounded memory & latency on 64 MiB CSV!)
 			page.TotalRows = dataIdx + 1
 			break
@@ -483,30 +526,55 @@ func ReadXLSXPage(artifactID, path string, sheetIdx, offset, limit int) (protoco
 	if !ok {
 		return protocol.SheetPreviewPage{}, fmt.Errorf("missing worksheet %s", target)
 	}
-	rc, lr, err := openLimitedZipReader(sf)
-	if err != nil {
-		return protocol.SheetPreviewPage{}, err
-	}
-	defer rc.Close()
-	allRows, err := parseSheetRows(lr, shared)
-	if err != nil {
-		return protocol.SheetPreviewPage{}, err
-	}
 	page := protocol.SheetPreviewPage{ArtifactID: artifactID, SheetNames: sheetNames, SheetIndex: sheetIdx, Offset: offset}
-	if len(allRows) == 0 {
-		return page, nil
+	var retained int
+	var tooLarge bool
+	count, err := streamSheetRows(sf, shared, func(_ int, row []string) bool {
+		if page.Headers == nil {
+			page.Headers = append([]string{}, row...)
+		} else {
+			page.TotalRows++
+			if page.TotalRows <= offset || len(page.Rows) >= limit {
+				return true
+			}
+			page.Rows = append(page.Rows, append([]string{}, row...))
+		}
+		for _, v := range row {
+			retained += len(v)
+		}
+		tooLarge = retained > maxDocOutputBytes
+		return !tooLarge
+	})
+	if err != nil {
+		return protocol.SheetPreviewPage{}, err
 	}
-	page.Headers = allRows[0]
-	data := allRows[1:]
-	page.TotalRows = len(data)
-	if offset < len(data) {
-		end := min(len(data), offset+limit)
-		page.Rows = data[offset:end]
+	if tooLarge {
+		return protocol.SheetPreviewPage{}, fmt.Errorf("工作表当前页过大，请缩小范围")
+	}
+	if count == maxXLSXRows {
+		return protocol.SheetPreviewPage{}, fmt.Errorf("工作表达到 %d 行读取上限，无法确认完整范围", maxXLSXRows)
 	}
 	return page, nil
 }
 
 func WriteSimpleDOCX(path, title, body string) error {
+	return WriteDOCXReport(path, title, body, nil, nil)
+}
+
+// WriteDOCXReport emits a native Word table, not a screenshot or markdown
+// pasted into one paragraph. Older originals are never written in place.
+func WriteDOCXReport(path, title, body string, headers []string, rows [][]string) error {
+	if len(rows) > 0 && len(headers) == 0 {
+		return fmt.Errorf("Word 表格需要列名")
+	}
+	if len(headers) > 63 || len(rows) > 10000 {
+		return fmt.Errorf("Word 表格超出限制，请导出 XLSX")
+	}
+	for i, row := range rows {
+		if len(row) != len(headers) {
+			return fmt.Errorf("Word 表格第 %d 行列数与表头不一致", i+1)
+		}
+	}
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	add := func(name, content string) error {
@@ -522,7 +590,11 @@ func WriteSimpleDOCX(path, title, body string) error {
 	var sb strings.Builder
 	sb.WriteString(`<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>`)
 	writeParagraph := func(text string, bold bool, halfPtSize int) {
-		sb.WriteString(`<w:p><w:r>`)
+		sb.WriteString(`<w:p>`)
+		if bold && halfPtSize >= 24 {
+			fmt.Fprintf(&sb, `<w:pPr><w:pStyle w:val="Heading%d"/></w:pPr>`, 1+(32-halfPtSize)/4)
+		}
+		sb.WriteString(`<w:r>`)
 		if bold || halfPtSize > 0 {
 			sb.WriteString(`<w:rPr>`)
 			if bold {
@@ -552,8 +624,41 @@ func WriteSimpleDOCX(path, title, body string) error {
 			writeParagraph(ln, false, 0)
 		}
 	}
+	if len(headers) > 0 {
+		sb.WriteString(`<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>`)
+		for _, edge := range []string{"top", "left", "bottom", "right", "insideH", "insideV"} {
+			fmt.Fprintf(&sb, `<w:%s w:val="single" w:sz="4" w:color="D1D5DB"/>`, edge)
+		}
+		sb.WriteString(`</w:tblBorders></w:tblPr><w:tblGrid>`)
+		for range headers {
+			fmt.Fprintf(&sb, `<w:gridCol w:w="%d"/>`, 9000/len(headers))
+		}
+		sb.WriteString(`</w:tblGrid>`)
+		writeRow := func(cells []string, header bool) {
+			sb.WriteString(`<w:tr>`)
+			if header {
+				sb.WriteString(`<w:trPr><w:tblHeader/></w:trPr>`)
+			}
+			for _, value := range cells {
+				sb.WriteString(`<w:tc>`)
+				if header {
+					sb.WriteString(`<w:tcPr><w:shd w:fill="EEF2F7"/></w:tcPr>`)
+				}
+				writeParagraph(value, header, 21)
+				sb.WriteString(`</w:tc>`)
+			}
+			sb.WriteString(`</w:tr>`)
+		}
+		writeRow(headers, true)
+		for _, row := range rows {
+			writeRow(row, false)
+		}
+		sb.WriteString(`</w:tbl>`)
+	}
 	sb.WriteString(`</w:body></w:document>`)
-	_ = add("word/document.xml", sb.String())
+	if err := add("word/document.xml", sb.String()); err != nil {
+		return err
+	}
 	if err := zw.Close(); err != nil {
 		return err
 	}
@@ -575,6 +680,9 @@ func InspectUploadSummary(fullPath, origFilename, mime string) string {
 	switch ext {
 	case ".txt", ".md", ".markdown", ".csv", ".tsv", ".log", ".json", ".xml", ".html", ".htm", ".yaml", ".yml":
 		b, err := readPrefixBytes(fullPath, 64*1024)
+		if err == nil && (ext == ".csv" || ext == ".tsv") {
+			b, err = io.ReadAll(delimitedReader(bytes.NewReader(b)))
+		}
 		if err != nil {
 			return fmt.Sprintf("size=%d bytes", size)
 		}
@@ -596,8 +704,8 @@ func InspectUploadSummary(fullPath, origFilename, mime string) string {
 			return sum
 		}
 		return fmt.Sprintf("Excel 文件 (%d bytes)", size)
-	case ".docx":
-		txt, err := ExtractDOCXText(fullPath)
+	case ".doc", ".docx":
+		txt, err := wordText(fullPath, ext)
 		if err != nil {
 			return fmt.Sprintf("Word 文档 (%d bytes)", size)
 		}
@@ -670,8 +778,8 @@ func SearchFileStream(fullPath, origFilename, mime, query string, maxOutRunes in
 		return SearchXLSX(fullPath, query, maxOutRunes)
 	case ".pptx":
 		return SearchPPTX(fullPath, query, maxOutRunes)
-	case ".docx":
-		content, err := ExtractDOCXText(fullPath)
+	case ".doc", ".docx":
+		content, err := wordText(fullPath, ext)
 		if err != nil {
 			return "", err
 		}
@@ -682,6 +790,9 @@ func SearchFileStream(fullPath, origFilename, mime, query string, maxOutRunes in
 		return "", err
 	}
 	defer f.Close()
+	if ext == ".csv" || ext == ".tsv" {
+		return filterLinesByQuery(delimitedReader(f), q, maxOutRunes)
+	}
 	return filterLinesByQuery(f, q, maxOutRunes)
 }
 
@@ -796,46 +907,6 @@ func (l *limitedReadDetector) Read(p []byte) (int, error) {
 	n, err := l.r.Read(p)
 	l.remaining -= int64(n)
 	return n, err
-}
-
-// WriteSimplePDF writes a valid minimal PDF containing ASCII/latin lines using Helvetica.
-func WriteSimplePDF(path, title string, lines []string) error {
-	all := make([]string, 0, len(lines)+1)
-	if title != "" {
-		all = append(all, title)
-	}
-	all = append(all, lines...)
-	var stream strings.Builder
-	stream.WriteString("BT /F1 12 Tf 50 750 Td 16 TL\n")
-	for _, ln := range all {
-		esc := strings.ReplaceAll(strings.ReplaceAll(ln, "\\", "\\\\"), "(", "\\(")
-		esc = strings.ReplaceAll(esc, ")", "\\)")
-		fmt.Fprintf(&stream, "(%s) Tj T*\n", esc)
-	}
-	stream.WriteString("ET")
-	sd := stream.String()
-
-	objs := []string{
-		"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
-		"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
-		"3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /MediaBox [0 0 612 792] /Contents 5 0 R >> endobj\n",
-		"4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
-		fmt.Sprintf("5 0 obj << /Length %d >> stream\n%s\nendstream endobj\n", len(sd), sd),
-	}
-	var out bytes.Buffer
-	out.WriteString("%PDF-1.4\n")
-	offsets := make([]int, len(objs))
-	for i, o := range objs {
-		offsets[i] = out.Len()
-		out.WriteString(o)
-	}
-	xref := out.Len()
-	fmt.Fprintf(&out, "xref\n0 %d\n0000000000 65535 f \n", len(objs)+1)
-	for _, off := range offsets {
-		fmt.Fprintf(&out, "%010d 00000 n \n", off)
-	}
-	fmt.Fprintf(&out, "trailer << /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objs)+1, xref)
-	return os.WriteFile(path, out.Bytes(), 0o644)
 }
 
 type workbookSheetRef struct {
@@ -981,100 +1052,6 @@ func colIndexFromRef(cellRef string) int {
 		return -1
 	}
 	return idx - 1
-}
-
-func parseSheetRows(r io.Reader, shared []string) ([][]string, error) {
-	lr := &limitedReadDetector{r: r, remaining: maxZipEntryBytes}
-	dec := xml.NewDecoder(lr)
-	var rows [][]string
-	var curRow []string
-	var cellType string
-	var cellRef string
-	var inV, inT, inF bool
-	var valBuf strings.Builder
-	totalBytes := 0
-	for {
-		tok, err := dec.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			switch t.Name.Local {
-			case "row":
-				curRow = nil
-			case "c":
-				cellType = ""
-				cellRef = ""
-				valBuf.Reset()
-				for _, a := range t.Attr {
-					switch a.Name.Local {
-					case "t":
-						cellType = a.Value
-					case "r":
-						cellRef = a.Value
-					}
-				}
-			case "v":
-				inV = true
-			case "t":
-				inT = true
-			case "f":
-				inF = true
-			}
-		case xml.EndElement:
-			switch t.Name.Local {
-			case "v":
-				inV = false
-			case "t":
-				inT = false
-			case "f":
-				inF = false
-			case "c":
-				v := valBuf.String()
-				if cellType == "s" {
-					if idx, err := strconv.Atoi(v); err == nil && idx >= 0 && idx < len(shared) {
-						v = shared[idx]
-					}
-				}
-				totalBytes += len(v)
-				if totalBytes > maxDocOutputBytes {
-					return nil, fmt.Errorf("XLSX extracted content exceeds %d MiB limit", maxDocOutputBytes>>20)
-				}
-				if colIdx := colIndexFromRef(cellRef); colIdx >= 0 && colIdx < 1024 {
-					for len(curRow) < colIdx {
-						curRow = append(curRow, "")
-					}
-					if len(curRow) == colIdx {
-						curRow = append(curRow, v)
-					} else {
-						curRow[colIdx] = v
-					}
-				} else {
-					curRow = append(curRow, v)
-				}
-			case "row":
-				if len(rows) >= maxXLSXRows {
-					return nil, fmt.Errorf("XLSX row count exceeds %d limit", maxXLSXRows)
-				}
-				rows = append(rows, curRow)
-			}
-		case xml.CharData:
-			if inV || inT {
-				if valBuf.Len()+len(t) > maxDocOutputBytes {
-					return nil, fmt.Errorf("XLSX cell content exceeds %d MiB limit", maxDocOutputBytes>>20)
-				}
-				valBuf.Write(t)
-			} else if inF && valBuf.Len() == 0 {
-				valBuf.WriteByte('=')
-				valBuf.Write(t)
-			}
-		}
-	}
-	return rows, nil
 }
 
 func colLetters(idx int) string {

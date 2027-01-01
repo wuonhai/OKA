@@ -90,12 +90,13 @@ type AuthCtx struct {
 }
 
 func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, signer *auth.TokenSigner, staticDir string) *Server {
-	mockEnabled := cfg.Mode == protocol.ServerModeLocal
+	mockEnabled := cfg.Debug
 	if cfg.ChannelMockEnabled != nil {
 		mockEnabled = *cfg.ChannelMockEnabled
 	}
 	llmClient := llm.NewClient()
 	eng := agent.NewEngine(llmClient, accs)
+	eng.AllowFaux = cfg.Debug
 	var srvRef *Server
 	eng.ExtraTools = []llm.ToolSpec{
 		{
@@ -370,63 +371,12 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 		}
 		return res.MessageID, tid, nil
 	}
-	formatTableMD := func(b protocol.MessageBlock) string {
-		if len(b.Headers) == 0 && len(b.Rows) == 0 {
-			return ""
-		}
-		esc := func(c string) string {
-			c = strings.ReplaceAll(c, "\r\n", " ")
-			c = strings.ReplaceAll(c, "\n", " ")
-			return strings.ReplaceAll(c, "|", `\|`)
-		}
-		var sb strings.Builder
-		if b.Title != nil && strings.TrimSpace(*b.Title) != "" {
-			sb.WriteString("### ")
-			sb.WriteString(strings.TrimSpace(*b.Title))
-			sb.WriteString("\n\n")
-		}
-		headers := b.Headers
-		if len(headers) == 0 && len(b.Rows) > 0 {
-			headers = make([]string, len(b.Rows[0]))
-		}
-		sep := make([]string, len(headers))
-		escH := make([]string, len(headers))
-		for i, h := range headers {
-			escH[i] = esc(h)
-			sep[i] = "---"
-		}
-		sb.WriteString("| " + strings.Join(escH, " | ") + " |\n")
-		sb.WriteString("| " + strings.Join(sep, " | ") + " |")
-		for _, row := range b.Rows {
-			cells := make([]string, len(headers))
-			for i := range headers {
-				if i < len(row) {
-					cells[i] = esc(row[i])
-				}
-			}
-			sb.WriteString("\n| " + strings.Join(cells, " | ") + " |")
-		}
-		return sb.String()
-	}
 	extractTaskReply := func(tn *store.Tenant, thr, tid string) string {
 		msgs, _ := agent.ListMessages(tn, thr, 100)
 		for i := len(msgs) - 1; i >= 0; i-- {
 			m := msgs[i]
 			if m.Role == protocol.RoleMsgAssistant && m.TaskID != nil && *m.TaskID == tid {
-				var parts []string
-				for _, b := range m.Blocks {
-					switch b.Type {
-					case "text":
-						if strings.TrimSpace(b.Markdown) != "" {
-							parts = append(parts, b.Markdown)
-						}
-					case "table":
-						if tbl := formatTableMD(b); tbl != "" {
-							parts = append(parts, tbl)
-						}
-					}
-				}
-				return strings.Join(parts, "\n\n")
+				return channels.PlainReply(m.Blocks)
 			}
 		}
 		return "（已完成）"
@@ -522,8 +472,12 @@ func NewServer(cfg config.AppConfig, pool *store.Pool, accs auth.AccountStore, s
 		}
 	}
 	healthBytes := []byte(`{"mode":"` + string(cfg.Mode) + `","ok":true,"version":"` + Version + `"}`)
-	unauthBootstrapBytes := []byte(`{"version":"` + Version + `","serverMode":"server","capabilities":{"multiUser":true,"localCua":false,"localFsWatcher":false},"profile":{"userName":"","assistantName":"oka","communicationStyle":"concise","onboardingCompleted":false},"authMode":"account_hosted","modelConfigLocked":true,"embedEnabled":true}`)
-	defaultLocalBootstrapBytes := []byte(`{"version":"` + Version + `","serverMode":"local","capabilities":{"multiUser":false,"localCua":false,"localFsWatcher":true},"profile":{"userName":"你","assistantName":"oka","communicationStyle":"concise","onboardingCompleted":true},"workspaceId":"` + store.DefaultLocalWorkspaceID + `","role":"owner","authMode":"local_byok","embedEnabled":true}`)
+	debugSuffix := ""
+	if cfg.Debug {
+		debugSuffix = `,"debugMode":true`
+	}
+	unauthBootstrapBytes := []byte(`{"version":"` + Version + `","serverMode":"server","capabilities":{"multiUser":true,"localCua":false,"localFsWatcher":false},"profile":{"userName":"","assistantName":"oka","communicationStyle":"concise","onboardingCompleted":false},"authMode":"account_hosted","modelConfigLocked":true,"embedEnabled":true` + debugSuffix + `}`)
+	defaultLocalBootstrapBytes := []byte(`{"version":"` + Version + `","serverMode":"local","capabilities":{"multiUser":false,"localCua":false,"localFsWatcher":true},"profile":{"userName":"你","assistantName":"oka","communicationStyle":"concise","onboardingCompleted":true},"workspaceId":"` + store.DefaultLocalWorkspaceID + `","role":"owner","authMode":"local_byok","embedEnabled":true` + debugSuffix + `}`)
 	s := &Server{
 		Cfg:                        cfg,
 		Pool:                       pool,
@@ -1103,6 +1057,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		ModelConfigLocked: ac.ModelConfigLocked,
 		Quota:             ac.Quota,
 		EmbedEnabled:      true,
+		DebugMode:         s.Cfg.Debug,
 	})
 }
 

@@ -320,6 +320,9 @@ func (s *Server) handlePreviewArtifact(w http.ResponseWriter, r *http.Request) {
 	sheetIdx, _ := strconv.Atoi(r.URL.Query().Get("sheetIndex"))
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit == 0 && protocol.ArtifactPreviewMode(pm) == protocol.PreviewSheetTable {
+		limit = 200
+	}
 	pv := docs.PreviewFile(id, full, title, protocol.ArtifactPreviewMode(pm), sheetIdx, offset, limit)
 	if pv.Mime == "" {
 		pv.Mime = mime

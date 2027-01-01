@@ -99,8 +99,8 @@ func (e *Engine) GenerateChannelAck(ctx context.Context, t *store.Tenant, text s
 	modelState := t.SnapshotModelState()
 	routing := modelState.Routing.Normalized()
 	execRef := routing.EffectiveExecutor()
-	prov, apiKey := resolveProvider(modelState, execRef.ProviderID)
-	if e.LLM == nil || strings.EqualFold(prov.API, "faux") || strings.EqualFold(prov.ID, "faux") {
+	prov, apiKey := resolveProvider(modelState, execRef.ProviderID, e.AllowFaux)
+	if prov.ID == "" || e.LLM == nil || strings.EqualFold(prov.API, "faux") || strings.EqualFold(prov.ID, "faux") {
 		return FallbackChannelAck(text, attachments)
 	}
 	modelID := execRef.ModelID

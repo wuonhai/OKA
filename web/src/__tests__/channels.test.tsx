@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { ChannelsSection } from "../components/settings/ChannelsSection.tsx";
-import { authStore } from "../store/authStore.ts";
+import { authStore, EMPTY_BOOTSTRAP } from "../store/authStore.ts";
 import { chatStore } from "../store/chatStore.ts";
 import { pollChannelQr, toggleChannel, toggleConnector, toggleSkill } from "../store/index.ts";
 import { settingsStore } from "../store/settingsStore.ts";
@@ -94,7 +94,12 @@ describe("ChannelsSection (Feishu Card 2.0 + Personal WeChat #code)", () => {
       }),
     );
 
-    authStore.setState({ connected: true, authMode: "account", baseUrl: "http://127.0.0.1:7788" });
+    authStore.setState({
+      connected: true,
+      authMode: "account",
+      baseUrl: "http://127.0.0.1:7788",
+      bootstrap: { ...EMPTY_BOOTSTRAP, debugMode: true },
+    });
     chatStore.setState({
       activeThreadId: "main",
       byThread: {
@@ -191,7 +196,12 @@ describe("ChannelsSection (Feishu Card 2.0 + Personal WeChat #code)", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    authStore.setState({ connected: true, authMode: "account", baseUrl: "http://127.0.0.1:7788" });
+    authStore.setState({
+      connected: true,
+      authMode: "account",
+      baseUrl: "http://127.0.0.1:7788",
+      bootstrap: { ...EMPTY_BOOTSTRAP, debugMode: true },
+    });
     settingsStore.setState({
       channels: [
         { id: "feishu", provider: "feishu", name: "飞书", enabled: true, connected: false, status: "disconnected", emojiAckEnabled: false, mode: "mock" },
@@ -254,5 +264,40 @@ describe("ChannelsSection (Feishu Card 2.0 + Personal WeChat #code)", () => {
     expect(screen.getByTestId("channel-status-feishu")).toHaveTextContent("已连接");
     expect(screen.getByTestId("feishu-mock-panel")).toBeInTheDocument();
     expect(screen.getByTestId("wechat-mock-panel")).toBeInTheDocument();
+  });
+
+  test("release mode hides mock controls and filters out web pseudo-channel", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ mode: "live", mockAllowed: false }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    authStore.setState({
+      connected: true,
+      authMode: "account",
+      baseUrl: "http://127.0.0.1:7788",
+      bootstrap: { ...EMPTY_BOOTSTRAP, debugMode: false },
+    });
+    settingsStore.setState({
+      channels: [
+        { id: "feishu", provider: "feishu", name: "飞书", enabled: true, connected: true, status: "online", boundDisplayName: "飞书号", mode: "mock", emojiAckEnabled: false },
+        { id: "wechat", provider: "wechat", name: "个人微信", enabled: true, connected: true, status: "online", boundDisplayName: "微信号", mode: "mock", emojiAckEnabled: false },
+        { id: "web", provider: "web", name: "Web 聊天", enabled: true, connected: true, status: "online", emojiAckEnabled: false },
+      ],
+      channelQrPayloads: {},
+      channelQrSessions: {},
+    });
+
+    render(<ChannelsSection />);
+    expect(screen.queryByText("本地模拟")).not.toBeInTheDocument();
+    expect(screen.queryByText("真实接入")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("feishu-mock-panel")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("wechat-mock-panel")).not.toBeInTheDocument();
+    expect(screen.queryByText("其他渠道")).not.toBeInTheDocument();
+    expect(screen.queryByText("Web 聊天")).not.toBeInTheDocument();
   });
 });

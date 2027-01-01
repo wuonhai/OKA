@@ -1,10 +1,11 @@
-package governor
+package governor_test
 
 import (
 	"fmt"
 	"sync/atomic"
 	"testing"
 
+	"github.com/wuonhai/oka/internal/governor"
 	"github.com/wuonhai/oka/internal/protocol"
 	"github.com/wuonhai/oka/internal/store"
 	"github.com/wuonhai/oka/internal/vault"
@@ -33,13 +34,13 @@ func TestGovernorPolicyAndHumanPrioritySlots(t *testing.T) {
 	clock.Store(1_700_000_000_000)
 	now := func() int64 { return clock.Load() }
 
-	runEval := func(pol protocol.GovernorPolicy, in TriggerInput) TriggerResult {
+	runEval := func(pol protocol.GovernorPolicy, in governor.TriggerInput) governor.TriggerResult {
 		t.Helper()
 		tx, err := tn.DB.Begin()
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := EvaluateTrigger(tx, now, pol, protocol.TriagePolicy{}, in)
+		res, err := governor.EvaluateTrigger(tx, now, pol, protocol.TriagePolicy{}, in)
 		if err != nil {
 			_ = tx.Rollback()
 			t.Fatal(err)
@@ -51,53 +52,53 @@ func TestGovernorPolicyAndHumanPrioritySlots(t *testing.T) {
 	}
 
 	// 1) Paused drops
-	p := DefaultPolicy()
+	p := governor.DefaultPolicy()
 	p.Paused = true
-	if r := runEval(p, TriggerInput{Source: "feishu", Summary: "hello"}); r.Eval.Verdict != "drop" || r.OutboxID != 0 {
+	if r := runEval(p, governor.TriggerInput{Source: "feishu", Summary: "hello"}); r.Eval.Verdict != "drop" || r.OutboxID != 0 {
 		t.Fatalf("expected drop when paused, got %+v", r)
 	}
 
 	// 2) acceptMode=off drops, acceptMode=observe records without outbox
-	p = DefaultPolicy()
-	p.AcceptMode = AcceptOff
-	if r := runEval(p, TriggerInput{Source: "feishu", Summary: "off"}); r.Eval.Verdict != "drop" || r.OutboxID != 0 {
+	p = governor.DefaultPolicy()
+	p.AcceptMode = governor.AcceptOff
+	if r := runEval(p, governor.TriggerInput{Source: "feishu", Summary: "off"}); r.Eval.Verdict != "drop" || r.OutboxID != 0 {
 		t.Fatalf("expected drop for acceptMode=off, got %+v", r)
 	}
-	p.AcceptMode = AcceptObserve
-	if r := runEval(p, TriggerInput{Source: "feishu", Summary: "obs"}); r.Eval.Verdict != "observe" || r.OutboxID != 0 {
+	p.AcceptMode = governor.AcceptObserve
+	if r := runEval(p, governor.TriggerInput{Source: "feishu", Summary: "obs"}); r.Eval.Verdict != "observe" || r.OutboxID != 0 {
 		t.Fatalf("expected observe without outbox, got %+v", r)
 	}
 
 	// 3) Self origin & allowedSources
-	p = DefaultPolicy()
+	p = governor.DefaultPolicy()
 	p.AllowedSources = []string{"feishu", "wechat"}
-	if r := runEval(p, TriggerInput{Source: "feishu", Summary: "self", OriginSelf: true}); r.Eval.Verdict != "drop" {
+	if r := runEval(p, governor.TriggerInput{Source: "feishu", Summary: "self", OriginSelf: true}); r.Eval.Verdict != "drop" {
 		t.Fatalf("expected drop for self origin, got %+v", r)
 	}
-	if r := runEval(p, TriggerInput{Source: "slack", Summary: "unlisted"}); r.Eval.Verdict != "drop" {
+	if r := runEval(p, governor.TriggerInput{Source: "slack", Summary: "unlisted"}); r.Eval.Verdict != "drop" {
 		t.Fatalf("expected drop for disallowed source, got %+v", r)
 	}
 
 	// 4) Accept Track A (threadId) & Track B (no threadId), dedupe within window, concurrency cap
 	p.MaxConcurrentTickets = 2
-	rA := runEval(p, TriggerInput{Source: "feishu", Summary: "t1", ThreadID: "thr_1"})
+	rA := runEval(p, governor.TriggerInput{Source: "feishu", Summary: "t1", ThreadID: "thr_1"})
 	if rA.Eval.Verdict != "accept" || rA.Track != "A" || rA.OutboxID == 0 {
 		t.Fatalf("expected accept Track A with outbox, got %+v", rA)
 	}
-	if rDup := runEval(p, TriggerInput{Source: "feishu", Summary: "t1"}); rDup.Eval.Verdict != "dedupe" {
+	if rDup := runEval(p, governor.TriggerInput{Source: "feishu", Summary: "t1"}); rDup.Eval.Verdict != "dedupe" {
 		t.Fatalf("expected dedupe within window, got %+v", rDup)
 	}
-	rB := runEval(p, TriggerInput{Source: "wechat", Summary: "t2"})
+	rB := runEval(p, governor.TriggerInput{Source: "wechat", Summary: "t2"})
 	if rB.Eval.Verdict != "accept" || rB.Track != "B" || rB.OutboxID == 0 {
 		t.Fatalf("expected accept Track B with outbox, got %+v", rB)
 	}
-	if rCap := runEval(p, TriggerInput{Source: "wechat", Summary: "t3"}); rCap.Eval.Verdict != "defer" {
+	if rCap := runEval(p, governor.TriggerInput{Source: "wechat", Summary: "t3"}); rCap.Eval.Verdict != "defer" {
 		t.Fatalf("expected defer at maxConcurrentTickets=2, got %+v", rCap)
 	}
 
-	// 5) Handback re-queues outbox
+	// 5) governor.Handback re-queues outbox
 	tx, _ := tn.DB.Begin()
-	hbEv, err := Handback(tx, now, p, rA.Ticket.ID, "retry needed")
+	hbEv, err := governor.Handback(tx, now, p, rA.Ticket.ID, "retry needed")
 	if err != nil {
 		_ = tx.Rollback()
 		t.Fatal(err)
@@ -109,7 +110,7 @@ func TestGovernorPolicyAndHumanPrioritySlots(t *testing.T) {
 
 	// 6) FIFO outbox claim, complete, backoff, dead-letter after 5 attempts
 	tx, _ = tn.DB.Begin()
-	batch, err := ClaimOutboxBatch(tx, now(), 10)
+	batch, err := governor.ClaimOutboxBatch(tx, now(), 10)
 	_ = tx.Commit()
 	if err != nil || len(batch) != 3 {
 		t.Fatalf("expected 3 FIFO outbox items, got %d err=%v", len(batch), err)
@@ -119,13 +120,13 @@ func TestGovernorPolicyAndHumanPrioritySlots(t *testing.T) {
 	}
 	// Complete first item
 	tx, _ = tn.DB.Begin()
-	_ = CompleteOutbox(tx, batch[0].ID)
+	_ = governor.CompleteOutbox(tx, batch[0].ID)
 	_ = tx.Commit()
 	// Fail second item 5 times -> dead
 	ts := now()
 	for att := 0; att < 5; att++ {
 		tx, _ = tn.DB.Begin()
-		if err := FailOutboxBackoff(tx, batch[1].ID, ts, att); err != nil {
+		if err := governor.FailOutboxBackoff(tx, batch[1].ID, ts, att); err != nil {
 			_ = tx.Rollback()
 			t.Fatal(err)
 		}
@@ -139,7 +140,7 @@ func TestGovernorPolicyAndHumanPrioritySlots(t *testing.T) {
 	}
 
 	// 7) +1 human-priority WorkerSlots
-	ws := NewWorkerSlots(2)
+	ws := governor.NewWorkerSlots(2)
 	if !ws.AcquireAuto() || !ws.AcquireAuto() {
 		t.Fatal("expected 2 auto slots")
 	}
@@ -169,7 +170,7 @@ func BenchmarkGovernorTriggerIngest(b *testing.B) {
 		DropSelfOrigin:       true,
 		DedupeWindowMs:       0,
 		MaxConcurrentTickets: 0,
-		AcceptMode:           AcceptAuto,
+		AcceptMode:           governor.AcceptAuto,
 	}
 	var clock int64 = 1_700_000_000_000
 	now := func() int64 { return clock }
@@ -183,7 +184,7 @@ func BenchmarkGovernorTriggerIngest(b *testing.B) {
 		}
 		for i := 0; i < 5000; i++ {
 			thr := fmt.Sprintf("thr_%03d", i%100)
-			if _, err := EvaluateTrigger(tx, now, pol, protocol.TriagePolicy{}, TriggerInput{
+			if _, err := governor.EvaluateTrigger(tx, now, pol, protocol.TriagePolicy{}, governor.TriggerInput{
 				Source:   "feishu",
 				Summary:  fmt.Sprintf("trigger-%d-%d", iter, i),
 				ThreadID: thr,
@@ -200,13 +201,13 @@ func BenchmarkGovernorTriggerIngest(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		items, err := ClaimOutboxBatch(tx, clock, 100)
+		items, err := governor.ClaimOutboxBatch(tx, clock, 100)
 		if err != nil || len(items) != 100 {
 			_ = tx.Rollback()
 			b.Fatalf("expected 100 outbox items, got %d err=%v", len(items), err)
 		}
 		for _, it := range items {
-			_ = CompleteOutbox(tx, it.ID)
+			_ = governor.CompleteOutbox(tx, it.ID)
 		}
 		if err := tx.Commit(); err != nil {
 			b.Fatal(err)
