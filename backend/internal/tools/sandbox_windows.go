@@ -10,8 +10,9 @@ import (
 )
 
 // runCommandWithOSIsolation attaches the spawned process tree to a Win32 Job
-// Object configured with KILL_ON_JOB_CLOSE, ACTIVE_PROCESS, PROCESS_MEMORY, and
-// JOB_MEMORY limits so runaway/fork-bomb child trees are terminated cleanly.
+// Object configured with KILL_ON_JOB_CLOSE and ACTIVE_PROCESS limits so
+// runaway/fork-bomb child trees are terminated cleanly without deadlocking
+// .NET CLR / PowerShell virtual-memory reservations.
 func runCommandWithOSIsolation(cmd *exec.Cmd) error {
 	job, jerr := windows.CreateJobObject(nil, nil)
 	if jerr != nil {
@@ -19,18 +20,12 @@ func runCommandWithOSIsolation(cmd *exec.Cmd) error {
 	}
 	defer windows.CloseHandle(job)
 
-	const (
-		maxActiveProcs  = 64
-		maxProcessBytes = 1024 << 20 // 1 GiB per process
-		maxJobBytes     = 2048 << 20 // 2 GiB total job
-	)
+	const maxActiveProcs = 64
 	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{
 		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{
-			LimitFlags:         windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS | windows.JOB_OBJECT_LIMIT_PROCESS_MEMORY | windows.JOB_OBJECT_LIMIT_JOB_MEMORY,
+			LimitFlags:         windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
 			ActiveProcessLimit: maxActiveProcs,
 		},
-		ProcessMemoryLimit: maxProcessBytes,
-		JobMemoryLimit:     maxJobBytes,
 	}
 	_, _ = windows.SetInformationJobObject(
 		job,

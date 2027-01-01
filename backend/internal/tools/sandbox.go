@@ -73,6 +73,8 @@ var allowedSandboxEnvKeys = map[string]bool{
 	"SYSTEMROOT":             true,
 	"WINDIR":                 true,
 	"COMSPEC":                true,
+	"PROGRAMFILES":           true,
+	"PROGRAMDATA":            true,
 	"OS":                     true,
 	"NUMBER_OF_PROCESSORS":   true,
 	"PROCESSOR_ARCHITECTURE": true,
@@ -414,6 +416,9 @@ func RunShellWithPolicy(ctx context.Context, root, command string, timeout time.
 	var args []string
 	if runtime.GOOS == "windows" {
 		prog = "powershell.exe"
+		if pwshPath, err := exec.LookPath("pwsh"); err == nil && pwshPath != "" {
+			prog = pwshPath
+		}
 		args = []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-Command", cmdStr}
 	} else {
 		prog = "sh"
